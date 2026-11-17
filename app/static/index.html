@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hospital Quality Explorer</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/plotly-cartesian.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Hospital Quality Explorer</h1>
+    <p class="sub">US hospital quality measures from CMS Care Compare — from raw download to analysis. <span id="release"></span></p>
+  </div>
+  <a class="btn ghost" href="/docs" target="_blank" rel="noopener">API docs ↗</a>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Sections">
+  <button role="tab" data-tab="pipeline" aria-selected="true">1 · Pipeline</button>
+  <button role="tab" data-tab="data">2 · Data</button>
+  <button role="tab" data-tab="clusters">3 · Clusters</button>
+  <button role="tab" data-tab="predict">4 · Predict</button>
+  <button role="tab" data-tab="compare">5 · Compare</button>
+  <button role="tab" data-tab="sensitivity">6 · Sensitivity</button>
+</nav>
+
+<main>
+<!-- ============================ PIPELINE ============================ -->
+<section id="tab-pipeline" class="tab">
+  <p class="lede">Every number on this site travels through the six stages below. Click a stage to see what it did.</p>
+  <ol class="flow" id="flow"></ol>
+  <div class="card" id="stage-detail"></div>
+  <div class="card">
+    <h2>Raw sources</h2>
+    <p class="hint">Recorded at download time by <code>pipeline/acquire.py</code>. The checksum lets anyone confirm they have the same files.</p>
+    <div class="scroll"><table id="sources"></table></div>
+  </div>
+  <div class="card">
+    <h2>Cleaning log</h2>
+    <p class="hint">Written by <code>pipeline/clean.py</code> as it runs. Each step states what it changed and what that cost.</p>
+    <div class="scroll"><table id="cleanlog"></table></div>
+  </div>
+  <div class="apicall" data-for="pipeline"></div>
+</section>
+
+<!-- ============================ DATA ============================ -->
+<section id="tab-data" class="tab" hidden>
+  <p class="lede">Descriptive overview of the cleaned table. These summaries orient you; they are not counted among the analyses.</p>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid2">
+    <div class="card">
+      <h2>Overall star rating</h2>
+      <p class="hint">Hospitals per CMS star rating (in-scope hospitals). <span id="rating-missing"></span></p>
+      <div id="chart-rating" class="chart lg"></div>
+    </div>
+    <div class="card">
+      <h2>Missing values by measure</h2>
+      <p class="hint">Share of in-scope hospitals with no value. CMS suppresses rates built on too few cases, so small hospitals are missing more.</p>
+      <div id="chart-missing" class="chart lg"></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <h2>State averages</h2>
+      <label>Colour by
+        <select id="map-measure">
+          <option value="mean_rating">Mean star rating</option>
+          <option value="mean_readm">Mean readmission rate (%)</option>
+          <option value="mean_ed_minutes">Mean ED minutes</option>
+          <option value="mean_px_recommend">Mean "would recommend" score</option>
+          <option value="n">Number of hospitals</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint">Each state is one equal-sized tile so small states stay visible. Colour runs from low to high as shown in the legend. Hover for the number.</p>
+    <div id="tilemap" class="tilemap"></div>
+    <div id="map-legend" class="legend-seq"></div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <h2>How measures move together</h2>
+      <label>Method
+        <select id="corr-method"><option value="spearman">Spearman (rank)</option><option value="pearson">Pearson (linear)</option></select>
+      </label>
+    </div>
+    <p class="hint">Blue = move together, red = move in opposite directions, grey = unrelated. Patient-experience scores form one tight block.</p>
+    <div id="chart-corr" class="chart xl"></div>
+    <div class="apicall" data-for="correlations"></div>
+  </div>
+  <div class="card">
+    <h2>Browse cleaned records</h2>
+    <div class="controls">
+      <label>State <input id="f-state" maxlength="2" size="3" placeholder="MA"></label>
+      <label>Ownership <select id="f-own"><option value="">Any</option></select></label>
+      <label>Min. stars <select id="f-rating"><option value="">Any</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+      <label>Name contains <input id="f-q" placeholder="general"></label>
+      <button class="btn" id="f-go">Search</button>
+    </div>
+    <div class="scroll"><table id="records"></table></div>
+    <div class="row pager"><button class="btn ghost" id="pg-prev">← Previous</button><span id="pg-info"></span><button class="btn ghost" id="pg-next">Next →</button></div>
+    <div class="apicall" data-for="hospitals"></div>
+  </div>
+</section>
+
+<!-- ============================ CLUSTERS ============================ -->
+<section id="tab-clusters" class="tab" hidden>
+  <p class="lede"><b>Question:</b> do hospitals fall into recognisable performance profiles, or is quality one continuous spectrum?</p>
+  <div class="card">
+    <div class="controls">
+      <label>Number of clusters (k) <span class="val" id="k-val">3</span>
+        <input type="range" id="c-k" min="2" max="8" value="3"></label>
+      <label>Missing values
+        <select id="c-missing"><option value="complete">Complete cases only</option><option value="median">Fill with median</option></select></label>
+      <label>Random seed <input type="number" id="c-seed" value="0" min="0" max="9999" style="width:5em"></label>
+      <button class="btn" id="c-go">Run clustering</button>
+    </div>
+    <details><summary>Features used (<span id="c-nfeat"></span>)</summary><div id="c-features" class="checks"></div></details>
+  </div>
+  <div class="status" id="c-status"></div>
+  <div class="grid2">
+    <div class="card">
+      <h2>Hospitals in two dimensions</h2>
+      <p class="hint">Each dot is a hospital, placed by PCA so that similar hospitals sit close together. Colour and symbol show its cluster. <span id="c-pca"></span></p>
+      <div id="chart-cluster" class="chart lg"></div>
+    </div>
+    <div class="card">
+      <h2>What defines each cluster</h2>
+      <p class="hint">Cluster average on each feature, in standard deviations from the all-hospital mean. Blue = above average, red = below. Check each measure's direction: high readmission is bad, high patient scores are good.</p>
+      <div id="chart-centroid" class="chart lg"></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Cluster summary</h2>
+    <p class="hint">Star rating was <b>not</b> used to form the clusters, so differences in mean stars are an independent check that the clusters capture something real.</p>
+    <div class="scroll"><table id="c-table"></table></div>
+    <div class="apicall" data-for="clusters"></div>
+  </div>
+  <div class="card">
+    <div class="row"><h2>Validation: which k can be trusted?</h2><button class="btn ghost" id="cv-go">Run validation (k = 2–8)</button></div>
+    <p class="hint">Top: silhouette (how well separated clusters are; higher is better). Bottom: stability, i.e. how much the clusters agree when k-means restarts from different random points (1 = identical every time).</p>
+    <div class="status" id="cv-status"></div>
+    <div id="chart-cv" class="chart md"></div>
+    <div class="apicall" data-for="cluster_validation"></div>
+  </div>
+</section>
+
+<!-- ============================ PREDICT ============================ -->
+<section id="tab-predict" class="tab" hidden>
+  <p class="lede"><b>Question:</b> how much of one quality measure can be explained by the other publicly reported measures and by hospital characteristics?</p>
+  <div class="card">
+    <div class="controls">
+      <label>Measure to predict <select id="p-target"></select></label>
+      <label>Model <select id="p-model"><option value="ridge">Ridge regression</option><option value="forest">Random forest (slower)</option></select></label>
+      <label id="p-alpha-wrap">Ridge penalty α <span class="val" id="alpha-val">10</span>
+        <input type="range" id="p-alpha" min="-2" max="4" step="0.5" value="1"></label>
+      <label>CV folds <select id="p-folds"><option>3</option><option selected>5</option><option>10</option></select></label>
+      <label>Missing values <select id="p-missing"><option value="median">Impute median (in-fold)</option><option value="complete">Complete cases only</option></select></label>
+      <label class="check"><input type="checkbox" id="p-struct" checked> Include size, ownership, region</label>
+      <button class="btn" id="p-go">Run prediction</button>
+    </div>
+  </div>
+  <div class="status" id="p-status"></div>
+  <div class="tiles" id="p-tiles"></div>
+  <div class="grid2">
+    <div class="card">
+      <h2>Predicted vs actual</h2>
+      <p class="hint">Every prediction is out-of-fold: the model had not seen that hospital. A perfect model would put all dots on the diagonal line.</p>
+      <div id="chart-pred" class="chart lg"></div>
+    </div>
+    <div class="card">
+      <h2>What the model relies on</h2>
+      <p class="hint" id="p-imp-hint"></p>
+      <div id="chart-imp" class="chart lg"></div>
+    </div>
+  </div>
+  <div class="card"><h2>Validation and leakage guards</h2><div id="p-valid"></div><div class="apicall" data-for="predict"></div></div>
+</section>
+
+<!-- ============================ COMPARE ============================ -->
+<section id="tab-compare" class="tab" hidden>
+  <p class="lede"><b>Question:</b> do groups of hospitals differ on a measure, and is the gap large enough to matter?</p>
+  <div class="card">
+    <div class="controls">
+      <label>Measure <select id="g-measure"></select></label>
+      <label>Group by <select id="g-group">
+        <option value="ownership">Ownership</option><option value="region">Region</option>
+        <option value="hospital_type">Hospital type</option><option value="ed_volume">ED volume</option>
+        <option value="overall_rating">Star rating</option><option value="state">State</option></select></label>
+      <label>Confidence level <span class="val" id="conf-val">95%</span>
+        <input type="range" id="g-conf" min="80" max="99" value="95"></label>
+      <button class="btn" id="g-go">Compare</button>
+    </div>
+  </div>
+  <div class="status" id="g-status"></div>
+  <div class="card">
+    <h2 id="g-title">Group means</h2>
+    <p class="hint">Dot = group mean. Bar = bootstrap confidence interval for that mean. Dashed line = mean of all hospitals. The axis is zoomed to the data, so read the scale before judging the size of a gap.</p>
+    <div id="chart-compare" class="chart md"></div>
+  </div>
+  <div class="card">
+    <h2>Numbers behind the chart</h2>
+    <div id="g-test"></div>
+    <div class="scroll"><table id="g-table"></table></div>
+    <div class="apicall" data-for="compare"></div>
+  </div>
+</section>
+
+<!-- ============================ SENSITIVITY ============================ -->
+<section id="tab-sensitivity" class="tab" hidden>
+  <p class="lede"><b>Question:</b> does a finding survive if we had cleaned the data differently? One correlation is re-estimated under 27 combinations of cleaning choices.</p>
+  <div class="card">
+    <div class="controls">
+      <label>Measure X <select id="s-x"></select></label>
+      <label>Measure Y <select id="s-y"></select></label>
+      <button class="btn" id="s-go">Run 27 scenarios</button>
+    </div>
+  </div>
+  <div class="status" id="s-status"></div>
+  <div class="tiles" id="s-tiles"></div>
+  <div class="card">
+    <h2>Correlation under each scenario</h2>
+    <p class="hint">Each row is one combination of choices: how missing values are handled · how outliers are handled · minimum hospital size. Dot = Pearson r, bar = 95% interval. If dots sit on both sides of the zero line, the finding depends on our choices. The diamond is the default pipeline.</p>
+    <div id="chart-sens" class="chart xxl"></div>
+  </div>
+  <div class="card"><h2>Which choice matters most</h2><div id="s-choice"></div><div class="apicall" data-for="sensitivity"></div></div>
+</section>
+</main>
+
+<footer>Data: Centers for Medicare &amp; Medicaid Services, Provider Data Catalog (public domain). Hospital-level aggregates only; no patient records. Associations shown here are not causal.</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>

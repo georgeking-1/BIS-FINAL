@@ -1,0 +1,119 @@
+"""Run with:  python -m pytest -q   (needs data/hospitals.sqlite; build it with the pipeline first)."""
+import csv
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+client = TestClient(app)
+RAW = Path(__file__).resolve().parents[1] / "data" / "raw"
+
+
+def get(path, **params):
+    r = client.get(path, params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ---- validation against known totals in the raw files -------------------------
+def test_hospital_count_matches_raw_file():
+    manifest = json.loads((RAW / "manifest.json").read_text())
+    assert get("/api/hospitals", in_scope=False, limit=1)["total"] == manifest["general"]["rows"]
+
+
+def test_star_rating_counts_match_raw_file():
+    with open(RAW / "general.csv", encoding="utf-8-sig") as fh:
+        rows = list(csv.DictReader(fh))
+    for stars in (1, 5):
+        raw_n = sum(r["Hospital overall rating"] == str(stars) for r in rows)
+        api_n = sum(h["overall_rating"] == stars for h in _all_hospitals())
+        assert raw_n == api_n
+
+
+def _all_hospitals():
+    out, offset = [], 0
+    while offset is not None:
+        page = get("/api/hospitals", in_scope=False, columns="facility_id,overall_rating", limit=1000, offset=offset)
+        out += page["data"]
+        offset = page["next_offset"]
+    return out
+
+
+def test_facility_ids_keep_leading_zero():
+    h = get("/api/hospitals/010001")
+    assert h["hospital"]["state"] == "AL" and len(h["measures"]) > 100
+
+
+# ---- data endpoints -----------------------------------------------------------
+def test_schema_documents_every_column():
+    cols = {c["column"] for c in get("/api/schema")["columns"]}
+    assert set(get("/api/hospitals", limit=1)["data"][0]) == cols
+
+
+def test_pagination_and_filter():
+    p = get("/api/hospitals", state="ma", limit=5)
+    assert p["returned"] == 5 and all(r["state"] == "MA" for r in p["data"]) and p["next_offset"] == 5
+
+
+def test_csv_format():
+    r = client.get("/api/hospitals", params={"format": "csv", "limit": 3, "columns": "facility_id,state"})
+    assert r.headers["content-type"].startswith("text/csv") and r.text.splitlines()[0] == "facility_id,state"
+
+
+# ---- analyses -----------------------------------------------------------------
+def test_clusters_partition_all_used_hospitals():
+    r = get("/api/analysis/clusters", k=4)
+    assert len(r["clusters"]) == 4
+    assert sum(c["n"] for c in r["clusters"]) == r["n_used"] == len(r["points"])
+    assert r["n_used"] + r["n_dropped"] == r["n_in_scope"]
+
+
+def test_clusters_deterministic_for_fixed_seed():
+    a, b = get("/api/analysis/clusters", k=3, seed=1), get("/api/analysis/clusters", k=3, seed=1)
+    assert [c["n"] for c in a["clusters"]] == [c["n"] for c in b["clusters"]]
+
+
+def test_predict_beats_baseline_and_excludes_leaky_features():
+    r = get("/api/analysis/predict", target="readm_hosp_wide")
+    assert r["metrics"]["r2_cv"] > r["metrics"]["baseline_r2_cv"] + 0.1
+    assert abs(r["metrics"]["baseline_r2_cv"]) < 0.01          # mean baseline must score ~0
+    used = {i["feature"] for i in r["importance"]}
+    assert not used & {"readm_hf", "readm_pn", "readm_copd", "overall_rating"}
+
+
+def test_compare_group_sizes_and_weighted_mean():
+    r = get("/api/analysis/compare", measure="ed_minutes", group_by="region", n_boot=200)
+    assert sum(g["n"] for g in r["groups"]) == r["n_used"]
+    assert abs(r["validation"]["weighted_mean_of_groups"] - r["overall_mean"]) < 1e-6
+    assert all(g["ci_low"] <= g["mean"] <= g["ci_high"] for g in r["groups"])
+
+
+def test_wider_confidence_gives_wider_interval():
+    w = lambda c: (lambda g: g["ci_high"] - g["ci_low"])(get("/api/analysis/compare", confidence=c)["groups"][0])
+    assert w(0.99) > w(0.80)
+
+
+def test_sensitivity_has_27_scenarios_and_one_default():
+    r = get("/api/analysis/sensitivity")
+    assert len(r["scenarios"]) == 27 and sum(s["is_default"] for s in r["scenarios"]) == 1
+
+
+# ---- error behaviour ----------------------------------------------------------
+@pytest.mark.parametrize("path,params", [
+    ("/api/analysis/clusters", {"k": 99}),
+    ("/api/analysis/clusters", {"features": "not_a_column,ed_minutes"}),
+    ("/api/analysis/predict", {"target": "overall_rating"}),
+    ("/api/analysis/compare", {"confidence": 1.5}),
+    ("/api/analysis/sensitivity", {"x": "ed_minutes", "y": "ed_minutes"}),
+    ("/api/hospitals", {"columns": "name; DROP TABLE hospitals"}),
+])
+def test_invalid_parameters_return_422(path, params):
+    r = client.get(path, params=params)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_parameter"
+
+
+def test_unknown_hospital_returns_404():
+    assert client.get("/api/hospitals/999999").status_code == 404

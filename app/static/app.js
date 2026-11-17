@@ -1,0 +1,337 @@
+/* Hospital Quality Explorer - dashboard.
+ *
+ * This file holds NO data and does NO statistics. Every panel:
+ *   1. reads the controls,  2. calls one /api/... route,  3. draws the JSON it gets back.
+ * The exact request is printed under each panel so it can be reproduced with curl.
+ */
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const int = (v) => (v === null || v === undefined) ? "–" : Number(v).toLocaleString("en-US");
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const SYMBOLS = ["circle", "square", "diamond", "triangle-up", "cross", "x", "triangle-down", "star"];
+const series = () => [1, 2, 3, 4, 5, 6, 7, 8].map((i) => css(`--s${i}`));
+
+/* ------------------------------------------------------------------ API client */
+async function api(path, params = {}, tag = null) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== "") qs.set(k, v);
+  const url = path + (qs.toString() ? "?" + qs : "");
+  const t0 = performance.now();
+  const res = await fetch(url);
+  const body = await res.json();
+  if (!res.ok) {
+    const e = body.error || {};
+    const extra = (e.details || []).map((d) => `${d.parameter}: ${d.problem}`).join("; ");
+    throw new Error(`${e.message || res.statusText}${extra ? " (" + extra + ")" : ""}`);
+  }
+  if (tag) {
+    const el = document.querySelector(`.apicall[data-for="${tag}"]`);
+    const meta = body.meta ? ` · server ${body.meta.elapsed_ms} ms${body.meta.cached ? " (cached)" : ""}` : "";
+    if (el) el.innerHTML = `API call: <a href="${esc(url)}" target="_blank" rel="noopener">GET ${esc(url)}</a> · ${Math.round(performance.now() - t0)} ms round trip${meta}`;
+  }
+  return body;
+}
+
+async function withStatus(statusId, btnId, label, fn) {
+  const st = $(statusId), btn = $(btnId);
+  st.className = "status"; st.textContent = label + "…"; if (btn) btn.disabled = true;
+  try { const msg = await fn(); st.textContent = msg || ""; }
+  catch (e) { st.className = "status err"; st.textContent = "Error: " + e.message; }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/* ------------------------------------------------------------------ chart helpers */
+function layout(extra = {}) {
+  const base = {
+    paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+    font: { family: "system-ui, -apple-system, Segoe UI, sans-serif", size: 12, color: css("--text2") },
+    margin: { l: 55, r: 15, t: 10, b: 45 }, hoverlabel: { bgcolor: css("--surface"), bordercolor: css("--border"), font: { color: css("--text") } },
+    legend: { orientation: "h", y: 1.08, x: 0, font: { color: css("--text") } },
+    xaxis: {}, yaxis: {},
+  };
+  const out = { ...base, ...extra };
+  for (const k of Object.keys(out)) if (/^[xy]axis\d*$/.test(k)) {
+    out[k] = { gridcolor: css("--grid"), zerolinecolor: css("--border"), linecolor: css("--border"), automargin: true, ...out[k] };
+  }
+  return out;
+}
+const draw = (id, traces, lay) => Plotly.react(id, traces, layout(lay), { displayModeBar: false, responsive: true });
+const diverging = () => [[0, css("--div-neg")], [0.5, css("--div-mid")], [1, css("--div-pos")]];
+
+function table(id, cols, rows) {
+  $(id).innerHTML = "<thead><tr>" + cols.map((c) => `<th class="${c.num ? "num" : ""}">${esc(c.label)}</th>`).join("") + "</tr></thead><tbody>" +
+    rows.map((r) => "<tr>" + cols.map((c) => `<td class="${c.num ? "num" : ""}">${c.html ? c.html(r) : esc(c.get ? c.get(r) : r[c.key])}</td>`).join("") + "</tr>").join("") + "</tbody>";
+}
+const tiles = (id, items) => { $(id).innerHTML = items.map((t) => `<div class="tile"><div class="n">${t.n}</div><div class="l">${esc(t.l)}</div>${t.d ? `<div class="d">${esc(t.d)}</div>` : ""}</div>`).join(""); };
+
+/* ------------------------------------------------------------------ tabs */
+const loaded = new Set();
+const loaders = {};
+function showTab(name) {
+  document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("section.tab").forEach((s) => (s.hidden = s.id !== "tab-" + name));
+  if (!loaded.has(name)) { loaded.add(name); loaders[name] && loaders[name](); }
+  window.dispatchEvent(new Event("resize"));
+  history.replaceState(null, "", "#" + name);
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+/* ------------------------------------------------------------------ shared schema */
+let SCHEMA = null, MEASURES = [];
+async function loadSchema() {
+  SCHEMA = await api("/api/schema");
+  MEASURES = SCHEMA.columns.filter((c) => c.is_measure === 1);
+  const opts = (sel) => MEASURES.map((m) => `<option value="${m.column}" ${m.column === sel ? "selected" : ""}>${esc(m.description)}</option>`).join("");
+  $("p-target").innerHTML = opts("readm_hosp_wide");
+  $("g-measure").innerHTML = `<option value="overall_rating">CMS overall star rating</option>` + opts("readm_hosp_wide");
+  $("s-x").innerHTML = opts("px_recommend");
+  $("s-y").innerHTML = opts("readm_hosp_wide");
+  $("c-features").innerHTML = MEASURES.map((m) => `<label><input type="checkbox" value="${m.column}" ${SCHEMA.default_cluster_features.includes(m.column) ? "checked" : ""}> ${esc(m.description)}</label>`).join("");
+  const count = () => ($("c-nfeat").textContent = document.querySelectorAll("#c-features input:checked").length + " selected");
+  $("c-features").addEventListener("change", count); count();
+}
+const label = (col) => (SCHEMA.columns.find((c) => c.column === col) || {}).description || col;
+const short = (s) => s.replace("Patient experience: ", "Px: ").replace("30-day ", "");
+
+/* ================================================================== 1. PIPELINE */
+loaders.pipeline = async () => {
+  const p = await api("/api/pipeline", {}, "pipeline");
+  const src = p.sources.filter((s) => s.file !== "footnotes");
+  const rawRows = src.reduce((a, s) => a + s.rows, 0);
+  const nulls = p.cleaning_log.find((s) => s.step.startsWith("Convert 'Not"));
+  $("release").textContent = `CMS release of ${src[0].source_modified}.`;
+
+  const stages = [
+    { t: "Acquire", m: `${src.length} files · ${int(rawRows)} rows`, body: `<p><code>pipeline/acquire.py</code> asks the CMS Provider Data Catalog metadata API for each dataset's current file URL (the URL changes every quarterly release, the dataset id does not), downloads the CSV with retries, and records URL, release date, row count and SHA-256 checksum in <code>data/raw/manifest.json</code>.</p><p>Retrieved ${esc(src[0].retrieved_at)}. Total raw size ${fmt(p.sources.reduce((a, s) => a + s.bytes, 0) / 1e6, 0)} MB.</p>` },
+    { t: "Clean", m: `${p.cleaning_log.length} logged steps`, body: `<p><code>pipeline/clean.py</code> turns text into typed values, reshapes four differently shaped files to one schema, normalises categories and flags (rather than deletes) problem rows.</p><p>Largest effect: ${esc(nulls ? nulls.affected : "")}. The full log with the cost of every step is below.</p>` },
+    { t: "Store", m: `SQLite · ${int(p.tables.hospitals)} hospitals`, body: `<p>One SQLite file, <code>data/hospitals.sqlite</code>:</p><dl class="kv"><dt>hospitals</dt><dd>${int(p.tables.hospitals)} rows, one per hospital, wide and typed (the analysis table)</dd><dt>measures_long</dt><dd>${int(p.tables.measures_long)} rows, one per hospital × measure (all ${int(p.tables.measures)} published measures)</dd><dt>data_dictionary</dt><dd>${int(p.tables.data_dictionary)} documented columns</dd><dt>footnotes</dt><dd>${int(p.tables.footnotes)} CMS codes explaining why a value is missing</dd></dl><p>Indexed on facility id, state and measure id. No imputation is stored: missing stays missing.</p>` },
+    { t: "Analyse", m: "4 analyses + validation", body: `<p><code>app/analysis.py</code> contains pure functions (data + parameters in, dictionary out):</p><ul class="plain"><li><b>Clusters</b>: k-means profiles, validated by silhouette, seed stability and an external check against star ratings</li><li><b>Predict</b>: cross-validated regression against a naive baseline, with leakage guards</li><li><b>Compare</b>: group differences with bootstrap confidence intervals and an effect size</li><li><b>Sensitivity</b>: one finding re-estimated under 27 alternative cleaning choices</li></ul>` },
+    { t: "Serve (API)", m: "12 JSON endpoints", body: `<p><code>app/main.py</code> (FastAPI) validates parameters, runs the analysis, caches the result and returns JSON. Invalid input returns HTTP 422 with a structured error. Interactive documentation: <a href="/docs" target="_blank" rel="noopener">/docs</a>.</p><p>Any program can use it without this page, e.g. <code>curl "http://127.0.0.1:8000/api/analysis/clusters?k=4"</code>.</p>` },
+    { t: "Display", m: "this page", body: `<p>This dashboard is static HTML and JavaScript. It holds no data and computes no statistics: each panel sends one request to the API and draws the response. The exact request appears under every panel, so anything you see here can be reproduced from the command line.</p>` },
+  ];
+  $("flow").innerHTML = stages.map((s, i) => `<li><button data-i="${i}" aria-pressed="${i === 0}"><span class="t">${s.t}</span><span class="m">${esc(s.m)}</span></button></li>`).join("");
+  const pick = (i) => { $("stage-detail").innerHTML = `<h2>${stages[i].t}</h2>` + stages[i].body; document.querySelectorAll("#flow button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.i == i)); };
+  $("flow").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); });
+  pick(0);
+
+  table("sources", [
+    { label: "File", key: "file" }, { label: "CMS dataset", html: (r) => `<a href="${esc(r.landing_page)}" target="_blank" rel="noopener">${esc(r.title)}</a> <code>${esc(r.dataset_id)}</code>` },
+    { label: "Source updated", key: "source_modified" }, { label: "Rows", num: 1, get: (r) => int(r.rows) },
+    { label: "Size (MB)", num: 1, get: (r) => fmt(r.bytes / 1e6, 1) }, { label: "SHA-256", html: (r) => `<code title="${esc(r.sha256)}">${esc(r.sha256.slice(0, 12))}…</code>` },
+  ], p.sources);
+  table("cleanlog", [
+    { label: "#", key: "order", num: 1 }, { label: "Step", html: (r) => `<b>${esc(r.step)}</b>` },
+    { label: "What it does", key: "what_it_does" }, { label: "How much it touched", key: "affected" },
+    { label: "Cost and why it is acceptable", key: "cost_and_justification" },
+  ], p.cleaning_log);
+};
+
+/* ================================================================== 2. DATA */
+const GRID = { AK: [0, 0], ME: [0, 11], VT: [1, 10], NH: [1, 11], WA: [2, 1], ID: [2, 2], MT: [2, 3], ND: [2, 4], MN: [2, 5], IL: [2, 6], WI: [2, 7], MI: [2, 8], NY: [2, 9], RI: [2, 10], MA: [2, 11],
+  OR: [3, 1], NV: [3, 2], WY: [3, 3], SD: [3, 4], IA: [3, 5], IN: [3, 6], OH: [3, 7], PA: [3, 8], NJ: [3, 9], CT: [3, 10],
+  CA: [4, 1], UT: [4, 2], CO: [4, 3], NE: [4, 4], MO: [4, 5], KY: [4, 6], WV: [4, 7], VA: [4, 8], MD: [4, 9], DE: [4, 10],
+  AZ: [5, 2], NM: [5, 3], KS: [5, 4], AR: [5, 5], TN: [5, 6], NC: [5, 7], SC: [5, 8], DC: [5, 9],
+  OK: [6, 4], LA: [6, 5], MS: [6, 6], AL: [6, 7], GA: [6, 8], HI: [7, 0], TX: [7, 4], FL: [7, 9], PR: [7, 11] };
+let SUMMARY = null, page = 0;
+const PAGE = 15;
+
+function mix(a, b, t) {
+  const h = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const [x, y] = [h(a), h(b)];
+  return "rgb(" + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(",") + ")";
+}
+function drawMap() {
+  const key = $("map-measure").value, by = Object.fromEntries(SUMMARY.by_state.map((s) => [s.state, s]));
+  const vals = Object.keys(GRID).map((s) => by[s] && by[s][key]).filter((v) => v !== null && v !== undefined);
+  const lo = Math.min(...vals), hi = Math.max(...vals), d = key === "n" ? 0 : (key === "mean_ed_minutes" ? 0 : 2);
+  $("tilemap").innerHTML = Object.entries(GRID).map(([st, [r, c]]) => {
+    const v = by[st] ? by[st][key] : null;
+    if (v === null || v === undefined) return `<div style="grid-row:${r + 1};grid-column:${c + 1};background:var(--grid);color:var(--muted)" title="${st}: no data">${st}</div>`;
+    const t = (v - lo) / (hi - lo || 1);
+    return `<div style="grid-row:${r + 1};grid-column:${c + 1};background:${mix(css("--seq-lo"), css("--seq-hi"), t)};color:${(t > 0.5) === (css("--seq-hi") < "#8") ? "#fff" : "#0b0b0b"}" title="${st}: ${fmt(v, d)} (${by[st].n} hospitals)">${st}</div>`;
+  }).join("");
+  $("map-legend").innerHTML = `<span>${fmt(lo, d)}</span><i></i><span>${fmt(hi, d)}</span>`;
+}
+async function drawCorr() {
+  const c = await api("/api/correlations", { method: $("corr-method").value }, "correlations");
+  const labs = c.labels.map(short);
+  draw("chart-corr", [{ type: "heatmap", z: c.matrix, x: labs, y: labs, customdata: c.pairwise_n, zmin: -1, zmax: 1, colorscale: diverging(), xgap: 2, ygap: 2,
+    hovertemplate: "%{y}<br>%{x}<br>r = %{z:.2f} · n = %{customdata:,}<extra></extra>", colorbar: { thickness: 10, len: 0.6, title: { text: "r", side: "right" } } }],
+    { margin: { l: 10, r: 10, t: 10, b: 10 }, xaxis: { tickangle: -50, tickfont: { size: 10 } }, yaxis: { autorange: "reversed", tickfont: { size: 10 } } });
+}
+async function loadRecords() {
+  const cols = ["facility_id", "name", "city", "state", "hospital_type", "ownership", "overall_rating", "readm_hosp_wide", "mort_hosp_wide", "ed_minutes", "px_recommend", "n_measures_present"];
+  const r = await api("/api/hospitals", { state: $("f-state").value.trim(), ownership: $("f-own").value, min_rating: $("f-rating").value, q: $("f-q").value.trim(), columns: cols.join(","), limit: PAGE, offset: page * PAGE }, "hospitals");
+  const num = new Set(["overall_rating", "readm_hosp_wide", "mort_hosp_wide", "ed_minutes", "px_recommend", "n_measures_present"]);
+  table("records", cols.map((c) => ({ label: c, num: num.has(c), get: (row) => row[c] === null ? "–" : row[c] })), r.data);
+  $("pg-info").textContent = r.total ? `${int(r.offset + 1)}–${int(r.offset + r.returned)} of ${int(r.total)}` : "No hospitals match";
+  $("pg-prev").disabled = page === 0; $("pg-next").disabled = r.next_offset === null;
+}
+loaders.data = async () => {
+  SUMMARY = await api("/api/summary");
+  const s = SUMMARY, m = (c) => s.measures.find((x) => x.column === c);
+  tiles("tiles", [
+    { n: int(s.n_hospitals_total), l: "hospitals in the CMS registry" },
+    { n: int(s.n_in_scope), l: "in analysis scope", d: "acute care, critical access, VA" },
+    { n: fmt(m("readm_hosp_wide").median, 1) + "%", l: "median readmission rate", d: `range ${fmt(m("readm_hosp_wide").min, 1)}–${fmt(m("readm_hosp_wide").max, 1)}` },
+    { n: fmt(m("mort_hosp_wide").median, 1) + "%", l: "median 30-day mortality" },
+    { n: int(m("ed_minutes").median), l: "median minutes in the ED", d: `up to ${int(m("ed_minutes").max)}` },
+    { n: fmt(m("px_recommend").median, 0), l: "median “would recommend” score", d: "scale 0–100" },
+  ]);
+  const rc = s.rating_counts;
+  $("rating-missing").textContent = `${int(s.rating_missing)} more have no rating (too few measures reported).`;
+  draw("chart-rating", [{ type: "bar", x: Object.keys(rc).map((k) => k + "★"), y: Object.values(rc), marker: { color: css("--s1") }, text: Object.values(rc).map(int), textposition: "outside", cliponaxis: false, hovertemplate: "%{x}: %{y:,} hospitals<extra></extra>" }],
+    { yaxis: { title: { text: "Hospitals" } }, bargap: 0.35, margin: { l: 55, r: 15, t: 25, b: 35 } });
+  const ms = [...MEASURES].sort((a, b) => a.missing_pct_in_scope - b.missing_pct_in_scope);
+  draw("chart-missing", [{ type: "bar", orientation: "h", y: ms.map((x) => short(x.description)), x: ms.map((x) => x.missing_pct_in_scope), marker: { color: css("--s1") }, hovertemplate: "%{y}<br>%{x:.1f}% missing<extra></extra>" }],
+    { xaxis: { title: { text: "% of in-scope hospitals missing" }, range: [0, 50] }, yaxis: { tickfont: { size: 10 } }, margin: { l: 10, r: 15, t: 5, b: 40 }, bargap: 0.3 });
+  $("f-own").innerHTML += Object.keys(s.counts.ownership).map((o) => `<option>${esc(o)}</option>`).join("");
+  drawMap(); $("map-measure").addEventListener("change", drawMap);
+  drawCorr(); $("corr-method").addEventListener("change", drawCorr);
+  loadRecords();
+  $("f-go").addEventListener("click", () => { page = 0; loadRecords().catch((e) => ($("pg-info").textContent = "Error: " + e.message)); });
+  $("pg-prev").addEventListener("click", () => { page--; loadRecords(); });
+  $("pg-next").addEventListener("click", () => { page++; loadRecords(); });
+};
+
+/* ================================================================== 3. CLUSTERS */
+const clusterParams = () => ({ features: [...document.querySelectorAll("#c-features input:checked")].map((i) => i.value).join(","), missing: $("c-missing").value });
+async function runClusters() {
+  await withStatus("c-status", "c-go", "Clustering", async () => {
+    const r = await api("/api/analysis/clusters", { k: $("c-k").value, seed: $("c-seed").value, ...clusterParams() }, "clusters");
+    const col = series(), k = r.clusters.length;
+    draw("chart-cluster", r.clusters.map((c) => {
+      const pts = r.points.filter((p) => p.cluster === c.cluster);
+      return { type: "scatter", mode: "markers", name: `Cluster ${c.cluster + 1} (${int(c.n)})`, x: pts.map((p) => p.pc1), y: pts.map((p) => p.pc2),
+        text: pts.map((p) => `${p.name}, ${p.state}${p.overall_rating ? " · " + p.overall_rating + "★" : ""}`),
+        marker: { color: col[c.cluster], symbol: SYMBOLS[c.cluster], size: 6, opacity: 0.6, line: { width: 0.5, color: css("--surface") } }, hovertemplate: "%{text}<extra>Cluster " + (c.cluster + 1) + "</extra>" };
+    }), { xaxis: { title: { text: `Component 1 (${fmt(r.pca.explained_variance[0] * 100, 0)}% of variance)` }, zeroline: false }, yaxis: { title: { text: `Component 2 (${fmt(r.pca.explained_variance[1] * 100, 0)}%)` }, zeroline: false }, margin: { l: 55, r: 10, t: 30, b: 45 } });
+    $("c-pca").textContent = `The two axes keep ${fmt((r.pca.explained_variance[0] + r.pca.explained_variance[1]) * 100, 0)}% of the variation; the rest is not visible here.`;
+
+    const feats = r.params.features, z = feats.map((f) => r.clusters.map((c) => c.centroid_z[f]));
+    draw("chart-centroid", [{ type: "heatmap", z, x: r.clusters.map((c) => `Cluster ${c.cluster + 1}`), y: feats.map((f) => short(r.feature_labels[f])), zmin: -1.6, zmax: 1.6, colorscale: diverging(), xgap: 3, ygap: 3,
+      text: z.map((row) => row.map((v) => (v > 0 ? "+" : "") + fmt(v, 2))), texttemplate: "%{text}", textfont: { color: css("--text") },
+      customdata: feats.map((f) => r.clusters.map((c) => c.raw_means[f])), hovertemplate: "%{y}<br>%{x}: %{z:+.2f} SD · raw mean %{customdata:.1f}<extra></extra>", showscale: false }],
+      { margin: { l: 10, r: 10, t: 10, b: 30 }, yaxis: { autorange: "reversed" }, xaxis: { side: "bottom" } });
+
+    const top = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([n, v]) => `${n} ${fmt(v * 100, 0)}%`).join(", ");
+    table("c-table", [
+      { label: "Cluster", html: (c) => `<span style="color:${col[c.cluster]}">●</span> Cluster ${c.cluster + 1}` }, { label: "Hospitals", num: 1, get: (c) => int(c.n) },
+      { label: "Mean stars", num: 1, get: (c) => fmt(c.mean_overall_rating) }, { label: "Median discharges", num: 1, get: (c) => int(c.median_discharges) },
+      { label: "Main ownership", get: (c) => top(c.ownership_share) }, { label: "Main regions", get: (c) => top(c.region_share) },
+    ], r.clusters);
+    const v = r.validation;
+    return `Used ${int(r.n_used)} of ${int(r.n_in_scope)} in-scope hospitals (${int(r.n_dropped)} dropped for missing features). Silhouette ${fmt(v.silhouette)} — ${v.silhouette < 0.25 ? "clusters overlap heavily: treat them as regions of a continuum, not distinct types" : "moderate separation"}. Mean star rating differs by ${fmt(v.external_check.rating_range_across_clusters)} stars between the best and worst cluster.`;
+  });
+}
+async function runCV() {
+  await withStatus("cv-status", "cv-go", "Validating k = 2–8 (a few seconds)", async () => {
+    const r = await api("/api/analysis/clusters/validation", { k_min: 2, k_max: 8, ...clusterParams() }, "cluster_validation");
+    const ks = r.by_k.map((x) => x.k), line = (y, name, c, ax) => ({ type: "scatter", mode: "lines+markers", name, x: ks, y, yaxis: ax, line: { color: c, width: 2 }, marker: { size: 9, color: c }, hovertemplate: `k = %{x}<br>${name}: %{y:.2f}<extra></extra>` });
+    draw("chart-cv", [line(r.by_k.map((x) => x.silhouette), "Silhouette", css("--s1"), "y"), line(r.by_k.map((x) => x.stability_ari_mean), "Stability across seeds (ARI)", css("--s2"), "y2")],
+      { grid: { rows: 2, columns: 1, pattern: "coupled", roworder: "top to bottom" }, xaxis: { title: { text: "Number of clusters (k)" }, dtick: 1 },
+        yaxis: { title: { text: "Silhouette" }, rangemode: "tozero" }, yaxis2: { title: { text: "Stability (ARI)" }, range: [0, 1.05] }, margin: { l: 60, r: 15, t: 30, b: 45 } });
+    const stable = r.by_k.filter((x) => x.stability_ari_mean >= 0.9).map((x) => x.k);
+    return `Best separation at k = ${r.best_k_by_silhouette}. Stable across random restarts (ARI ≥ 0.9) for k = ${stable.join(", ") || "none"}. Prefer a k that is both.`;
+  });
+}
+loaders.clusters = () => { runClusters(); runCV(); };
+$("c-k").addEventListener("input", () => ($("k-val").textContent = $("c-k").value));
+$("c-k").addEventListener("change", runClusters);
+$("c-go").addEventListener("click", runClusters);
+$("cv-go").addEventListener("click", runCV);
+
+/* ================================================================== 4. PREDICT */
+const alpha = () => +(10 ** +$("p-alpha").value).toPrecision(2);
+$("p-alpha").addEventListener("input", () => ($("alpha-val").textContent = alpha()));
+$("p-model").addEventListener("change", () => ($("p-alpha-wrap").style.visibility = $("p-model").value === "ridge" ? "visible" : "hidden"));
+async function runPredict() {
+  await withStatus("p-status", "p-go", $("p-model").value === "forest" ? "Training random forest (about 10 seconds the first time)" : "Training", async () => {
+    const r = await api("/api/analysis/predict", { target: $("p-target").value, model: $("p-model").value, alpha: alpha(), folds: $("p-folds").value, missing: $("p-missing").value, include_structure: $("p-struct").checked }, "predict");
+    const m = r.metrics, gain = 1 - m.mae_cv / m.baseline_mae_cv;
+    tiles("p-tiles", [
+      { n: fmt(m.r2_cv), l: "cross-validated R²", d: `baseline ${fmt(m.baseline_r2_cv)} · ${fmt(m.r2_cv * 100, 0)}% of variance explained` },
+      { n: fmt(m.mae_cv), l: "typical error (MAE)", d: `baseline ${fmt(m.baseline_mae_cv)} → ${fmt(gain * 100, 0)}% better` },
+      { n: `${fmt(Math.min(...m.fold_r2))}–${fmt(Math.max(...m.fold_r2))}`, l: "R² range across folds", d: `SD ${fmt(m.fold_r2_sd, 3)}` },
+      { n: int(r.n_used), l: "hospitals used", d: `${r.n_features} features` },
+    ]);
+    const a = r.points.map((p) => p.actual), lo = Math.min(...a), hi = Math.max(...a);
+    draw("chart-pred", [
+      { type: "scatter", mode: "lines", x: [lo, hi], y: [lo, hi], line: { color: css("--muted"), dash: "dash", width: 1.5 }, hoverinfo: "skip", name: "Perfect prediction" },
+      { type: "scatter", mode: "markers", x: a, y: r.points.map((p) => p.predicted), text: r.points.map((p) => `${p.name}, ${p.state}`), name: "Hospital", marker: { color: css("--s1"), size: 5, opacity: 0.35 }, hovertemplate: "%{text}<br>actual %{x:.1f} · predicted %{y:.1f}<extra></extra>" },
+    ], { xaxis: { title: { text: "Actual: " + short(r.target_label) } }, yaxis: { title: { text: "Predicted (out-of-fold)" } }, margin: { l: 55, r: 10, t: 30, b: 45 } });
+    const imp = r.importance.slice(0, 14).reverse(), c = { measure: css("--s1"), structure: css("--s2") };
+    draw("chart-imp", ["measure", "structure"].map((g) => ({ type: "bar", orientation: "h", name: g === "measure" ? "Quality measure" : "Hospital characteristic",
+      y: imp.map((i) => short(i.label)), x: imp.map((i) => (i.group === g ? i.value : null)), marker: { color: c[g] }, hovertemplate: "%{y}<br>%{x:.3f}<extra></extra>" })),
+      { barmode: "overlay", bargap: 0.3, xaxis: { title: { text: r.params.model === "ridge" ? "Change in target per +1 SD of feature" : "Importance (share)" }, zeroline: true, zerolinewidth: 1.5 }, yaxis: { tickfont: { size: 10 } }, margin: { l: 10, r: 15, t: 30, b: 45 } });
+    $("p-imp-hint").textContent = r.params.model === "ridge" ? "Ridge coefficients on standardised features. Bars right of zero raise the prediction, left lower it. This is association, not cause." : "Random-forest importance: how much each feature reduces error. It has no sign and is spread across correlated features.";
+    const v = r.validation;
+    $("p-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Baseline</dt><dd>${esc(v.baseline)}</dd><dt>Left out to avoid leakage</dt><dd>${r.excluded_for_leakage.map((x) => `<code>${x}</code>`).join(" ")}</dd><dt>Other guards</dt><dd>${v.leakage_guards.map(esc).join("; ")}</dd><dt>Errors vs size</dt><dd>Spearman ${fmt(v.residual_vs_size_spearman)} between absolute error and discharges (positive = larger hospitals are predicted less well; CMS shrinks small hospitals toward the national mean, which makes them look average and easy to predict)</dd></dl><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+    return `The model explains ${fmt(m.r2_cv * 100, 0)}% of the variation between hospitals in “${r.target_label}”; ${fmt((1 - m.r2_cv) * 100, 0)}% is not predictable from these inputs.`;
+  });
+}
+loaders.predict = runPredict;
+$("p-go").addEventListener("click", runPredict);
+
+/* ================================================================== 5. COMPARE */
+$("g-conf").addEventListener("input", () => ($("conf-val").textContent = $("g-conf").value + "%"));
+async function runCompare() {
+  await withStatus("g-status", "g-go", "Bootstrapping", async () => {
+    const r = await api("/api/analysis/compare", { measure: $("g-measure").value, group_by: $("g-group").value, confidence: $("g-conf").value / 100 }, "compare");
+    const g = r.groups, pct = fmt(r.params.confidence * 100, 0);
+    $("g-title").textContent = `${r.measure_label} by ${r.params.group_by.replace("_", " ")}` + (r.better_direction ? ` (${r.better_direction} is better)` : "");
+    $("chart-compare").style.height = Math.max(260, 70 + g.length * 30) + "px";
+    draw("chart-compare", [{ type: "scatter", mode: "markers", y: g.map((x) => x.group), x: g.map((x) => x.mean), customdata: g.map((x) => [x.ci_low, x.ci_high, x.n]),
+      error_x: { type: "data", symmetric: false, array: g.map((x) => x.ci_high - x.mean), arrayminus: g.map((x) => x.mean - x.ci_low), color: css("--s1"), thickness: 2, width: 6 },
+      marker: { color: css("--s1"), size: 11 }, hovertemplate: `%{y}<br>mean %{x:.2f}<br>${pct}% CI %{customdata[0]:.2f} to %{customdata[1]:.2f}<br>n = %{customdata[2]:,}<extra></extra>` }],
+      { xaxis: { title: { text: `${r.measure_label}${r.unit ? " (" + r.unit + ")" : ""}` } }, yaxis: { type: "category", tickfont: { color: css("--text") } }, showlegend: false, margin: { l: 10, r: 20, t: 15, b: 45 },
+        shapes: [{ type: "line", x0: r.overall_mean, x1: r.overall_mean, yref: "paper", y0: 0, y1: 1, line: { color: css("--muted"), dash: "dash", width: 1.5 } }],
+        annotations: [{ x: r.overall_mean, yref: "paper", y: 1.04, text: `all hospitals ${fmt(r.overall_mean)}`, showarrow: false, font: { size: 11, color: css("--text2") } }] });
+    const t = r.test, e = t.epsilon_squared, size = e < 0.01 ? "negligible" : e < 0.08 ? "small" : e < 0.26 ? "medium" : "large";
+    $("g-test").innerHTML = `<p class="hint">Kruskal–Wallis p = ${t.p_value < 0.0001 ? "&lt; 0.0001" : fmt(t.p_value, 4)}; effect size ε² = ${fmt(e, 3)} (<b>${size}</b>). ${r.skipped_small_groups.length ? `Skipped ${r.skipped_small_groups.length} group(s) with fewer than ${r.params.min_group_n} hospitals: ${r.skipped_small_groups.map((s) => esc(s.group)).join(", ")}.` : ""}</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
+    table("g-table", [{ label: "Group", key: "group" }, { label: "Hospitals", num: 1, get: (x) => int(x.n) }, { label: "Mean", num: 1, get: (x) => fmt(x.mean) },
+      { label: `${pct}% CI`, num: 1, get: (x) => `${fmt(x.ci_low)} – ${fmt(x.ci_high)}` }, { label: "Median", num: 1, get: (x) => fmt(x.median) }, { label: "Middle 50%", num: 1, get: (x) => `${fmt(x.p25, 1)} – ${fmt(x.p75, 1)}` }], g);
+    return `Gap between highest and lowest group mean: ${fmt(g[g.length - 1].mean - g[0].mean)} ${r.unit || ""}. Effect size is ${size}.`;
+  });
+}
+loaders.compare = runCompare;
+["g-go"].forEach((id) => $(id).addEventListener("click", runCompare));
+$("g-conf").addEventListener("change", runCompare);
+
+/* ================================================================== 6. SENSITIVITY */
+async function runSens() {
+  await withStatus("s-status", "s-go", "Running 27 scenarios", async () => {
+    const r = await api("/api/analysis/sensitivity", { x: $("s-x").value, y: $("s-y").value }, "sensitivity");
+    const s = r.summary, names = { pairwise: "Hospitals with both values", full_profile: "Hospitals with all 23 measures", median_impute: "Median imputation" }, col = series();
+    const out = { keep: "keep outliers", winsorize: "winsorise 1–99%", drop: "drop beyond 3×IQR" };
+    const rowLabel = (sc) => `${names[sc.missing].replace("Hospitals with ", "")} · ${out[sc.outliers]} · ≥${sc.min_discharges} disch.`;
+    const rows = [...r.scenarios].reverse();
+    draw("chart-sens", Object.keys(names).map((mk, i) => {
+      const sub = rows.filter((sc) => sc.missing === mk);
+      return { type: "scatter", mode: "markers", name: names[mk], y: sub.map(rowLabel), x: sub.map((sc) => sc.pearson_r), customdata: sub.map((sc) => [sc.ci_low, sc.ci_high, sc.n, sc.spearman_rho]),
+        error_x: { type: "data", symmetric: false, array: sub.map((sc) => sc.ci_high - sc.pearson_r), arrayminus: sub.map((sc) => sc.pearson_r - sc.ci_low), color: col[i], thickness: 1.5, width: 3 },
+        marker: { color: col[i], size: sub.map((sc) => (sc.is_default ? 15 : 8)), symbol: sub.map((sc) => (sc.is_default ? "diamond" : SYMBOLS[i])), line: { width: 1, color: css("--surface") } },
+        hovertemplate: "%{y}<br>r = %{x:.3f} (95% CI %{customdata[0]:.3f} to %{customdata[1]:.3f})<br>Spearman %{customdata[3]:.3f} · n = %{customdata[2]:,}<extra></extra>" };
+    }), { xaxis: { title: { text: `Pearson r between “${short(r.x_label)}” and “${short(r.y_label)}”` }, zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
+      yaxis: { type: "category", categoryorder: "array", categoryarray: rows.map(rowLabel), tickfont: { size: 10.5 } }, margin: { l: 10, r: 20, t: 40, b: 50 } });
+    tiles("s-tiles", [
+      { n: fmt(r.default.pearson_r), l: "r in the default pipeline", d: `n = ${int(r.default.n)}` },
+      { n: `${fmt(s.r_min)} to ${fmt(s.r_max)}`, l: "range across 27 scenarios", d: `spread ${fmt(s.r_range)}` },
+      { n: s.sign_consistent ? "Yes" : "No", l: "same direction in every scenario" },
+      { n: s.all_cis_exclude_zero ? "Yes" : "No", l: "every interval excludes zero" },
+    ]);
+    const nice = { missing: "Missing-value handling", outliers: "Outlier handling", min_discharges: "Minimum hospital size" };
+    $("s-choice").innerHTML = `<p class="hint">Average r at each level of a choice, holding the others at all their values. The choice whose levels differ most is the one the finding is most sensitive to: <b>${nice[s.most_influential_choice]}</b>.</p><dl class="kv">` +
+      Object.entries(s.mean_r_by_choice).map(([k, v]) => `<dt>${nice[k]}</dt><dd>${Object.entries(v).map(([lv, val]) => `${esc(names[lv] || out[lv] || "≥" + lv + " discharges")}: <b>${fmt(val, 3)}</b>`).join(" · ")}</dd>`).join("") + `</dl><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+    return s.sign_consistent && s.all_cis_exclude_zero ? "Robust: the direction and significance of this association do not depend on the cleaning choices tested." : "Fragile: this association changes direction or loses significance depending on how the data are cleaned. Do not report it as a finding.";
+  });
+}
+loaders.sensitivity = runSens;
+$("s-go").addEventListener("click", runSens);
+
+/* ------------------------------------------------------------------ boot */
+loadSchema().then(() => showTab((location.hash || "#pipeline").slice(1) in loaders ? location.hash.slice(1) : "pipeline"))
+  .catch((e) => (document.querySelector("main").innerHTML = `<p class="status err">Could not reach the API: ${esc(e.message)}. Start it with <code>uvicorn app.main:app</code>.</p>`));

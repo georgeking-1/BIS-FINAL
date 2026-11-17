@@ -1,0 +1,74 @@
+{
+  "general": {
+    "dataset_id": "xubh-q36u",
+    "title": "Hospital General Information",
+    "source_modified": "2026-10-26",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/d3bf87c5505155f549d603688414f3c6_1793059553/Hospital_General_Information_2.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/xubh-q36u",
+    "retrieved_at": "2026-11-17T03:06:59+00:00",
+    "bytes": 1461350,
+    "rows": 5435,
+    "sha256": "ff2a82a7149975fb86348e7f901aa3bcd9f3701e8b0ecd0ab34702df193ff559"
+  },
+  "unplanned": {
+    "dataset_id": "632h-zaca",
+    "title": "Unplanned Hospital Visits - Hospital",
+    "source_modified": "2026-10-20",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/30edc1d0417a34b58affcc2495a02b0a_1792599927/Unplanned_Hospital_Visits-Hospital.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/632h-zaca",
+    "retrieved_at": "2026-11-17T03:06:59+00:00",
+    "bytes": 18761989,
+    "rows": 67018,
+    "sha256": "c89470bb1fa175dbe4765c4f61609cc02d14bf321006eb2408886a8173b029d7"
+  },
+  "complications": {
+    "dataset_id": "ynj2-r877",
+    "title": "Complications and Deaths - Hospital",
+    "source_modified": "2026-10-20",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/6af7c44d77436e5a1caac3ce39a83fe9_1792599556/Complications_and_Deaths-Hospital.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/ynj2-r877",
+    "retrieved_at": "2026-11-17T03:07:00+00:00",
+    "bytes": 22663173,
+    "rows": 95740,
+    "sha256": "3cacd2a3b81226b70c72274259a907526588ba558eec5e14fb411553babc735a"
+  },
+  "hcahps": {
+    "dataset_id": "dgck-syfz",
+    "title": "Patient survey (HCAHPS) - Hospital",
+    "source_modified": "2026-10-19",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/78a50346fbe828ea0ce2837847af6a7c_1792599592/HCAHPS-Hospital.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/dgck-syfz",
+    "retrieved_at": "2026-11-17T03:07:03+00:00",
+    "bytes": 173184214,
+    "rows": 512209,
+    "sha256": "c7cc9241c9726f15a00e9e6c44b7fd72ceb16f173a515776faa0fcb50dd71069"
+  },
+  "timely": {
+    "dataset_id": "yv7e-xc69",
+    "title": "Timely and Effective Care - Hospital",
+    "source_modified": "2026-10-19",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/0437b5494ac61507ad90f2af6b8085a7_1792599910/Timely_and_Effective_Care-Hospital.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/yv7e-xc69",
+    "retrieved_at": "2026-11-17T03:07:03+00:00",
+    "bytes": 39116886,
+    "rows": 161313,
+    "sha256": "473241c09b40010baa4b734d0b8bed540d2c275491368da5d08be4f19a019b92"
+  },
+  "footnotes": {
+    "dataset_id": "y9us-9xdf",
+    "title": "Footnote Crosswalk",
+    "source_modified": "2025-09-18",
+    "source_released": "2026-11-12",
+    "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/f29bb7c812e242f6edfef0a4b7d0eaca_1760630713/Footnote_Crosswalk.csv",
+    "landing_page": "https://data.cms.gov/provider-data/dataset/y9us-9xdf",
+    "retrieved_at": "2026-11-17T03:09:55+00:00",
+    "bytes": 3456,
+    "rows": 32,
+    "sha256": "5214e1468fb04c5cdeac8920f2c446cccaa65e2f6f929424cd228042a52d963e"
+  }
+}
