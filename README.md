@@ -22,7 +22,9 @@ This project asks:
 2. How much of one measure (for example readmissions) can be predicted from the others
    and from what kind of hospital it is?
 3. Do groups of hospitals (by ownership, region, type, ED volume) differ, and by how much?
-4. Do these findings survive if the data are cleaned differently?
+4. Do for-profit hospitals differ from non-profits, and is it explained by size, location or
+   how poor their patients are?
+5. Do these findings survive if the data are cleaned differently?
 
 ## Data
 
@@ -37,6 +39,7 @@ fetched through its metadata API so the current download URL is always used:
 | Patient Survey (HCAHPS) | `dgck-syfz` | 512,209 |
 | Timely and Effective Care | `yv7e-xc69` | 161,313 |
 | Footnote Crosswalk | `y9us-9xdf` | 32 |
+| HRRP FY 2027 supplemental file (patient-income proxy) | zip on cms.gov | 2,912 |
 
 Works of the US federal government are in the public domain. All rows describe hospitals;
 there are no patient records or protected health information. The raw files (about 255 MB)
@@ -51,7 +54,7 @@ and SHA-256 of each file used for the results below.
 | 1. Acquire | [pipeline/acquire.py](pipeline/acquire.py) | Resolves each dataset's current file URL, downloads with retries, writes the manifest |
 | 2. Clean | [pipeline/clean.py](pipeline/clean.py) | 15 logged steps: parse "Not Available" text to NULL, reshape four file layouts to one, keep leading zeros in hospital ids, normalise categories, flag (not delete) out-of-scope hospitals and outliers |
 | 3. Store | `data/hospitals.sqlite` | Wide hospital table, long measure table, data dictionary, footnotes, cleaning log, manifest; indexed |
-| 4. Analyse | [app/analysis.py](app/analysis.py) | Four analyses plus descriptive summaries, as pure functions |
+| 4. Analyse | [app/analysis.py](app/analysis.py) | Five analyses plus descriptive summaries, as pure functions |
 | 5. Serve | [app/main.py](app/main.py) | FastAPI: parameter validation, JSON responses, structured errors, result cache |
 | 6. Display | [app/static/](app/static) | Static HTML/JS dashboard; holds no data and computes nothing, every panel calls the API |
 
@@ -62,6 +65,7 @@ and SHA-256 of each file used for the results below.
 | **Clusters** (k-means) | k, features, missing-value rule, seed | silhouette; agreement across random seeds; star rating as an external check | Three profiles, but weakly separated (silhouette 0.18): quality is a continuum. k = 3 is stable across seeds, k = 4 is not |
 | **Predict** (ridge / random forest) | target, model, penalty, folds, missing-value rule | K-fold cross-validation against a mean baseline; leakage guards | Other measures and hospital characteristics explain 29% of readmission variation and 59% of ED time |
 | **Compare** (bootstrap) | measure, grouping, confidence level | bootstrap intervals; effect size; totals checked | For-profit hospitals readmit 16.5% vs 16.1% for non-profits: real but small |
+| **Ownership** (step-by-step adjusted regression) | for-profit group, measure, confidence level | five nested adjustment steps; CMS's own income-adjusted readmission penalty as a cross-check | Investor-owned hospitals readmit 0.41 points more than non-profits after adjusting for size, state and patient income, and score lower on patient experience and staff vaccination; they are faster in the ED. Income explains only 12% of the readmission gap. Physician-owned hospitals look better mainly because 81% serve the wealthiest patient group |
 | **Sensitivity** (27 scenarios) | the two measures | every combination of missing-data, outlier and size rules | "Would recommend" vs readmission holds in all 27 (r −0.35 to −0.28); ED time vs recommendation changes sign, so it is not reported as a finding |
 
 Details, trade-offs, scaling plan and failure modes are in the
@@ -119,7 +123,7 @@ Invalid parameters return HTTP 422 with a message naming the parameter. Full ref
 python -m pytest -q
 ```
 
-19 tests: hospital and star-rating counts checked against the raw files, invariants of
+24 tests: hospital and star-rating counts checked against the raw files, invariants of
 each analysis (cluster sizes add up, the model beats the baseline, leaky features are
 excluded, wider confidence gives wider intervals), and API error behaviour including an
 SQL-injection attempt. They need the database built first.

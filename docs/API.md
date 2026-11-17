@@ -18,6 +18,7 @@ page, generated from the code, is at `/docs`; the OpenAPI schema is at `/openapi
 | `/api/analysis/predict` | Analysis 2: cross-validated prediction |
 | `/api/analysis/compare` | Analysis 3: group comparison with bootstrap intervals |
 | `/api/analysis/sensitivity` | Analysis 4: sensitivity to cleaning choices |
+| `/api/analysis/ownership` | Analysis 5: for-profit vs non-profit, adjusted step by step |
 
 ## Conventions
 
@@ -236,3 +237,48 @@ with `missing`, `outliers`, `min_discharges`, `n`, `pearson_r`, `ci_low`, `ci_hi
 ```bash
 curl "http://127.0.0.1:8000/api/analysis/sensitivity?x=ed_minutes&y=px_recommend"
 ```
+
+### 5. `GET /api/analysis/ownership`
+
+Gap between a for-profit group and non-profit hospitals on 14 measures, under five nested
+adjustment steps, plus the gap for one measure within each patient-income group.
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `comparison` | `proprietary`/`physician`/`all_for_profit` | `proprietary` | which for-profit hospitals to compare with non-profits |
+| `measure` | string | `readm_hosp_wide` | measure for the by-income breakdown; one of the 14 in `results` |
+| `confidence` | float 0.5–0.999 | 0.95 | level of all confidence intervals |
+
+Response fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `comparison_label` | string | readable name of the for-profit group |
+| `specs[]` | array | the five steps: `key` (`raw`, `structure`, `state`, `state_income_sample`, `income`), `label`, `controls` (model formula terms), `income_sample_only` |
+| `profiles.for_profit`, `profiles.non_profit` | object | `n`, `median_discharges`, `critical_access_share`, `no_emergency_dept_share`, `no_star_rating_share`, `region_share`, `median_dual_pct`, `dual_pct_known`, `income_quintile_share`, `top_states` |
+| `results[]` | array | one per measure: `measure`, `label`, `unit`, `better_direction`, `sd`, `mean_for_profit`, `mean_non_profit`, `specs`, `share_of_gap_explained_by_income` (null unless step 4 shows a clear gap) |
+| `results[].specs.<key>` | object or null | `gap` (for-profit minus non-profit, measure units), `ci_low`, `ci_high`, `p_value`, `n`, `n_for_profit`, `worse_sd` (gap in SDs, positive = for-profit worse), `worse_sd_low`, `worse_sd_high`; null if either group has fewer than 10 hospitals |
+| `by_income_quintile.groups[]` | array | `peer_group` (1 = wealthiest patients … 5 = poorest), `gap`, `ci_low`, `ci_high`, `n_for_profit`, `n_non_profit`, `reliable` (at least 10 for-profit hospitals), `dual_pct_min`, `dual_pct_max` |
+
+```bash
+curl "http://127.0.0.1:8000/api/analysis/ownership?comparison=physician&measure=px_recommend"
+```
+
+Abbreviated response (default parameters):
+
+```json
+{
+ "analysis": "ownership",
+ "params": {"comparison": "proprietary", "measure": "readm_hosp_wide", "confidence": 0.95},
+ "comparison_label": "Proprietary (investor-owned)",
+ "results": [{"measure": "readm_hosp_wide", "mean_for_profit": 16.584783, "mean_non_profit": 16.074256,
+              "specs": {"raw": {"gap": 0.510526, "...": "..."}, "income": {"gap": 0.405, "n": 2394, "...": "..."}},
+              "share_of_gap_explained_by_income": 0.11897}, "... 13 more ..."],
+ "by_income_quintile": {"measure": "readm_hosp_wide",
+                        "groups": [{"peer_group": 1, "gap": 0.33, "n_for_profit": 150, "reliable": true, "...": "..."}, "..."]},
+ "meta": {"cached": false, "elapsed_ms": 2900}
+}
+```
+
+The first request for a parameter set fits 70 regressions and takes about 3 seconds; repeats
+are served from cache. Invalid `comparison`, `measure` or `confidence` returns HTTP 422.

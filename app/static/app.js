@@ -108,8 +108,8 @@ loaders.pipeline = async () => {
     { t: "Acquire", m: `${src.length} files · ${int(rawRows)} rows`, body: `<p><code>pipeline/acquire.py</code> asks the CMS Provider Data Catalog metadata API for each dataset's current file URL (the URL changes every quarterly release, the dataset id does not), downloads the CSV with retries, and records URL, release date, row count and SHA-256 checksum in <code>data/raw/manifest.json</code>.</p><p>Retrieved ${esc(src[0].retrieved_at)}. Total raw size ${fmt(p.sources.reduce((a, s) => a + s.bytes, 0) / 1e6, 0)} MB.</p>` },
     { t: "Clean", m: `${p.cleaning_log.length} logged steps`, body: `<p><code>pipeline/clean.py</code> turns text into typed values, reshapes four differently shaped files to one schema, normalises categories and flags (rather than deletes) problem rows.</p><p>Largest effect: ${esc(nulls ? nulls.affected : "")}. The full log with the cost of every step is below.</p>` },
     { t: "Store", m: `SQLite · ${int(p.tables.hospitals)} hospitals`, body: `<p>One SQLite file, <code>data/hospitals.sqlite</code>:</p><dl class="kv"><dt>hospitals</dt><dd>${int(p.tables.hospitals)} rows, one per hospital, wide and typed (the analysis table)</dd><dt>measures_long</dt><dd>${int(p.tables.measures_long)} rows, one per hospital × measure (all ${int(p.tables.measures)} published measures)</dd><dt>data_dictionary</dt><dd>${int(p.tables.data_dictionary)} documented columns</dd><dt>footnotes</dt><dd>${int(p.tables.footnotes)} CMS codes explaining why a value is missing</dd></dl><p>Indexed on facility id, state and measure id. No imputation is stored: missing stays missing.</p>` },
-    { t: "Analyse", m: "4 analyses + validation", body: `<p><code>app/analysis.py</code> contains pure functions (data + parameters in, dictionary out):</p><ul class="plain"><li><b>Clusters</b>: k-means profiles, validated by silhouette, seed stability and an external check against star ratings</li><li><b>Predict</b>: cross-validated regression against a naive baseline, with leakage guards</li><li><b>Compare</b>: group differences with bootstrap confidence intervals and an effect size</li><li><b>Sensitivity</b>: one finding re-estimated under 27 alternative cleaning choices</li></ul>` },
-    { t: "Serve (API)", m: "12 JSON endpoints", body: `<p><code>app/main.py</code> (FastAPI) validates parameters, runs the analysis, caches the result and returns JSON. Invalid input returns HTTP 422 with a structured error. Interactive documentation: <a href="/docs" target="_blank" rel="noopener">/docs</a>.</p><p>Any program can use it without this page, e.g. <code>curl "http://127.0.0.1:8000/api/analysis/clusters?k=4"</code>.</p>` },
+    { t: "Analyse", m: "5 analyses + validation", body: `<p><code>app/analysis.py</code> contains pure functions (data + parameters in, dictionary out):</p><ul class="plain"><li><b>Clusters</b>: k-means profiles, validated by silhouette, seed stability and an external check against star ratings</li><li><b>Predict</b>: cross-validated regression against a naive baseline, with leakage guards</li><li><b>Compare</b>: group differences with bootstrap confidence intervals and an effect size</li><li><b>Ownership</b>: for-profit vs non-profit gaps, adjusted step by step for size, state and patient income</li><li><b>Sensitivity</b>: one finding re-estimated under 27 alternative cleaning choices</li></ul>` },
+    { t: "Serve (API)", m: "13 JSON endpoints", body: `<p><code>app/main.py</code> (FastAPI) validates parameters, runs the analysis, caches the result and returns JSON. Invalid input returns HTTP 422 with a structured error. Interactive documentation: <a href="/docs" target="_blank" rel="noopener">/docs</a>.</p><p>Any program can use it without this page, e.g. <code>curl "http://127.0.0.1:8000/api/analysis/clusters?k=4"</code>.</p>` },
     { t: "Display", m: "this page", body: `<p>This dashboard is static HTML and JavaScript. It holds no data and computes no statistics: each panel sends one request to the API and draws the response. The exact request appears under every panel, so anything you see here can be reproduced from the command line.</p>` },
   ];
   $("flow").innerHTML = stages.map((s, i) => `<li><button data-i="${i}" aria-pressed="${i === 0}"><span class="t">${s.t}</span><span class="m">${esc(s.m)}</span></button></li>`).join("");
@@ -301,7 +301,7 @@ loaders.compare = runCompare;
 ["g-go"].forEach((id) => $(id).addEventListener("click", runCompare));
 $("g-conf").addEventListener("change", runCompare);
 
-/* ================================================================== 6. SENSITIVITY */
+/* ================================================================== 7. SENSITIVITY */
 async function runSens() {
   await withStatus("s-status", "s-go", "Running 27 scenarios", async () => {
     const r = await api("/api/analysis/sensitivity", { x: $("s-x").value, y: $("s-y").value }, "sensitivity");
@@ -331,6 +331,95 @@ async function runSens() {
 }
 loaders.sensitivity = runSens;
 $("s-go").addEventListener("click", runSens);
+
+/* ================================================================== 6. OWNERSHIP */
+$("o-conf").addEventListener("input", () => ($("o-conf-val").textContent = $("o-conf").value + "%"));
+async function runOwnership() {
+  await withStatus("o-status", "o-go", "Fitting 70 adjusted models (a few seconds the first time)", async () => {
+    const r = await api("/api/analysis/ownership", { comparison: $("o-comp").value, measure: $("o-measure").value || "readm_hosp_wide", confidence: $("o-conf").value / 100 }, "ownership");
+    const col = series(), pct = fmt(r.params.confidence * 100, 0), fpName = r.comparison_label;
+    if (!$("o-measure").options.length) {
+      $("o-measure").innerHTML = r.results.map((x) => `<option value="${x.measure}" ${x.measure === r.params.measure ? "selected" : ""}>${esc(x.label)}</option>`).join("");
+      $("o-measure").addEventListener("change", runOwnership);
+    }
+    const byM = Object.fromEntries(r.results.map((x) => [x.measure, x])), readm = byM.readm_hosp_wide, pen = byM.hrrp_penalty_pct;
+    const g = (x, k) => (x.specs[k] ? x.specs[k].gap : null);
+    const signed = (v, d = 2) => (v === null ? "–" : (v > 0 ? "+" : "") + fmt(v, d));
+    const sh = readm.share_of_gap_explained_by_income;
+    tiles("o-tiles", [
+      { n: `${int(r.profiles.for_profit.n)} / ${int(r.profiles.non_profit.n)}`, l: `${fpName} / non-profit hospitals` },
+      { n: signed(g(readm, "raw")) + " pts", l: "readmission gap, unadjusted", d: `${fmt(readm.mean_for_profit, 1)}% vs ${fmt(readm.mean_non_profit, 1)}%` },
+      { n: signed(g(readm, "income")) + " pts", l: "readmission gap, fully adjusted", d: "size, ED volume, state, low-income share" },
+      { n: sh === null ? "–" : fmt(sh * 100, 0) + "%", l: "of the readmission gap explained by patient income", d: sh === null ? "no clear gap to explain" : "change from step 4 to step 5" },
+      { n: signed(g(pen, "state")) + " pts", l: "CMS readmission penalty gap", d: "CMS already compares within income groups" },
+    ]);
+
+    const P = r.profiles, prow = (label, f) => ({ label, fp: f(P.for_profit), np: f(P.non_profit) });
+    const pc = (v) => (v === null || v === undefined ? "–" : fmt(v * 100, 0) + "%");
+    table("o-profile", [{ label: "", key: "label" }, { label: fpName, key: "fp", num: 1 }, { label: "Non-profit", key: "np", num: 1 }], [
+      prow("Hospitals", (p) => int(p.n)),
+      prow("Median discharges (size)", (p) => int(p.median_discharges)),
+      prow("Critical access (small rural)", (p) => pc(p.critical_access_share)),
+      prow("No emergency department", (p) => pc(p.no_emergency_dept_share)),
+      prow("In the South", (p) => pc(p.region_share.South || 0)),
+      prow("No CMS star rating", (p) => pc(p.no_star_rating_share)),
+      prow("Median low-income patient share", (p) => (p.median_dual_pct === null ? "–" : fmt(p.median_dual_pct, 1) + "%")),
+      prow("…in the poorest income group (5)", (p) => pc(p.income_quintile_share["5"])),
+      prow("…in the wealthiest income group (1)", (p) => pc(p.income_quintile_share["1"])),
+      prow("Top states", (p) => Object.entries(p.top_states).slice(0, 3).map(([s, n]) => `${s} ${n}`).join(", ")),
+    ]);
+
+    // Forest plot: three of the five steps, offset vertically within each measure row.
+    const show = [["raw", "No adjustment", "circle"], ["state", "+ size, type, ED volume, state", "square"], ["income", "+ low-income patient share", "diamond"]];
+    const rows = [...r.results].reverse(), offs = [0.25, 0, -0.25];
+    draw("chart-own", show.map(([k, name, sym], i) => {
+      const pts = rows.map((x, j) => ({ x, j, s: x.specs[k] })).filter((p) => p.s);
+      return {
+        type: "scatter", mode: "markers", name, x: pts.map((p) => p.s.worse_sd), y: pts.map((p) => p.j + offs[i]),
+        customdata: pts.map((p) => [p.x.label, p.s.gap, p.s.ci_low, p.s.ci_high, p.s.n, p.x.unit || ""]),
+        error_x: { type: "data", symmetric: false, array: pts.map((p) => p.s.worse_sd_high - p.s.worse_sd), arrayminus: pts.map((p) => p.s.worse_sd - p.s.worse_sd_low), color: col[i], thickness: 1.5, width: 3 },
+        marker: { color: col[i], symbol: sym, size: 9, line: { width: 1, color: css("--surface") } },
+        hovertemplate: `%{customdata[0]}<br>${name}<br>gap %{customdata[1]:+.2f} %{customdata[5]} (${pct}% CI %{customdata[2]:+.2f} to %{customdata[3]:+.2f})<br>%{x:+.2f} SD · n = %{customdata[4]:,}<extra></extra>`,
+      };
+    }), {
+      xaxis: { title: { text: `← ${fpName} better · standard deviations · ${fpName} worse →` }, zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
+      yaxis: { tickvals: rows.map((_, j) => j), ticktext: rows.map((x) => short(x.label)), range: [-0.6, rows.length - 0.4], showgrid: false, zeroline: false, tickfont: { size: 11 } },
+      shapes: rows.slice(1).map((_, j) => ({ type: "line", xref: "paper", x0: 0, x1: 1, y0: j + 0.5, y1: j + 0.5, line: { color: css("--grid"), width: 1 } })),
+      margin: { l: 10, r: 20, t: 40, b: 50 },
+    });
+
+    const bi = r.by_income_quintile, gs = bi.groups, m = byM[bi.measure];
+    $("o-inc-title").textContent = `${bi.label}: gap within each patient-income group`;
+    draw("chart-own-inc", gs.length ? [{
+      type: "scatter", mode: "markers",
+      x: gs.map((q) => `Group ${q.peer_group}<br>${fmt(q.dual_pct_min, 0)}–${fmt(q.dual_pct_max, 0)}% low-income`), y: gs.map((q) => q.gap),
+      customdata: gs.map((q) => [q.ci_low, q.ci_high, q.n_for_profit, q.n_non_profit]),
+      error_y: { type: "data", symmetric: false, array: gs.map((q) => q.ci_high - q.gap), arrayminus: gs.map((q) => q.gap - q.ci_low), color: col[0], thickness: 2, width: 6 },
+      marker: { color: gs.map((q) => (q.reliable ? col[0] : css("--surface"))), size: 12, line: { color: col[0], width: 2 } },
+      hovertemplate: `%{x}<br>gap %{y:+.2f} (${pct}% CI %{customdata[0]:+.2f} to %{customdata[1]:+.2f})<br>%{customdata[2]} for-profit · %{customdata[3]} non-profit<extra></extra>`,
+    }] : [], {
+      yaxis: { title: { text: `${fpName} minus non-profit${m.unit ? " (" + m.unit + ")" : ""}` }, rangemode: "tozero", zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
+      xaxis: { title: { text: "← wealthier patients · income group (CMS peer group) · poorer patients →" } }, showlegend: false, margin: { l: 60, r: 15, t: 15, b: 75 },
+      annotations: gs.length ? [] : [{ text: "Too few for-profit hospitals with income data to split by income.", showarrow: false, xref: "paper", yref: "paper", x: 0.5, y: 0.5 }],
+    });
+
+    const cell = (s) => (s ? `${signed(s.gap)}${s.p_value < 0.05 ? "" : ' <span title="interval includes zero">(ns)</span>'}` : "–");
+    table("o-table", [
+      { label: "Measure", html: (x) => `${esc(x.label)}${x.better_direction ? ` <span class="hint">(${x.better_direction} is better)</span>` : ""}` },
+      ...r.specs.map((s, i) => ({ label: `${i + 1}. ${s.label}`, num: 1, html: (x) => cell(x.specs[s.key]) })),
+      { label: "Explained by income", num: 1, get: (x) => (x.share_of_gap_explained_by_income === null ? "–" : fmt(x.share_of_gap_explained_by_income * 100, 0) + "%") },
+    ], r.results);
+    const v = r.validation;
+    $("o-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Steps</dt><dd>${esc(v.ladder)}</dd><dt>Income measure</dt><dd>${esc(v.income_proxy)}</dd><dt>Cross-check</dt><dd>${esc(v.cross_check)}</dd></dl><p class="hint">Gaps are ${esc(fpName.toLowerCase())} minus non-profit, in each measure's own units. (ns) = the ${pct}% interval includes zero.</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
+
+    const clear = (sign) => r.results.filter((x) => x.specs.income && x.specs.income.p_value < 0.05 && Math.sign(x.specs.income.worse_sd) === sign).length;
+    return `After full adjustment, ${fpName.toLowerCase()} hospitals are clearly worse on ${clear(1)} of ${r.results.length} measures and clearly better on ${clear(-1)}.`;
+  });
+}
+loaders.ownership = runOwnership;
+$("o-go").addEventListener("click", runOwnership);
+$("o-comp").addEventListener("change", runOwnership);
+$("o-conf").addEventListener("change", runOwnership);
 
 /* ------------------------------------------------------------------ boot */
 loadSchema().then(() => showTab((location.hash || "#pipeline").slice(1) in loaders ? location.hash.slice(1) : "pipeline"))

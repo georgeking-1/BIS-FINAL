@@ -19,6 +19,11 @@ Services (CMS) Provider Data Catalog, the data behind the public "Care Compare" 
 | Patient Survey (HCAHPS) | `dgck-syfz` | 512,209 | hospital × question × answer | patient-experience scores |
 | Timely and Effective Care | `yv7e-xc69` | 161,313 | hospital × measure | ED waiting times, sepsis care, staff vaccination |
 
+A seventh file adds a patient-income measure: the **FY 2027 Hospital Readmissions
+Reduction Program (HRRP) supplemental file** (2,912 hospitals). It gives each hospital's
+*dual proportion*: the share of its Medicare stays (July 2023 – June 2025) by patients also
+enrolled in full Medicaid, which requires low income. It is used only by the ownership analysis.
+
 A sixth small file, the Footnote Crosswalk (`y9us-9xdf`, 32 rows), maps CMS footnote
 codes to their meaning and is used to explain why values are missing.
 
@@ -64,6 +69,13 @@ the ones analysed here.
 edge firewall returned HTTP 403 for it, while the `requests` default was accepted. The
 script now sends the default.
 
+**The income file is not in the catalog.** CMS posts the HRRP supplemental file as a zip on
+its yearly inpatient payment-rule pages. `acquire_hrrp()` downloads the zip, keeps the main
+worksheet unchanged as `data/raw/hrrp.tsv`, and records it in the same manifest. Its URL is
+pinned to the FY 2027 release on purpose: a different year would cover a different period.
+The FY 2027 file was chosen because its window (July 2023 – June 2025) sits inside the Care
+Compare readmission window (July 2022 – June 2025).
+
 ## 3. Permissions and ethics
 
 - **Licence.** The data are produced by a US federal agency and published as open data
@@ -94,7 +106,7 @@ One SQLite file, `data/hospitals.sqlite` (82 MB):
 
 | Table | Rows | Role |
 |---|---|---|
-| `hospitals` | 5,435 × 47 columns | wide, typed analysis table |
+| `hospitals` | 5,435 × 50 columns | wide, typed analysis table |
 | `measures_long` | 836,280 | every published hospital × measure value |
 | `measures` | 176 | measure id → name and source file |
 | `data_dictionary` | 47 | documents every column of `hospitals` |
@@ -133,6 +145,7 @@ so the counts below are measured, not estimated.
 | 8 | Derive census region | 56 state codes mapped | Regions hide state variation | State is still available as a grouping |
 | 9 | Pivot 23 of 176 measures to columns | 648 hospitals have no measure rows | Selection favours measures that large general hospitals report | The other 153 stay queryable in `measures_long` |
 | 10 | Add size and survey context | `discharges` known for 4,308 | `discharges` counts patients eligible for one measure, not beds | It is labelled a proxy everywhere |
+| 10b | Join patient income proxy from the HRRP file | 2,911 of 2,912 file hospitals matched (all general acute care); 1 footer row dropped | Critical access, VA, Maryland and specialty hospitals get NULL because they are outside the programme; Medicare patients only; window one year shorter than Care Compare's | Stored as `dual_pct` (%), with the CMS income quintile and readmission penalty; the ownership analysis says on screen which hospitals the income-adjusted steps cover |
 | 11 | Flag scope, do not delete | 823 out of scope (632 psychiatric, 94 children's, 49 rural emergency, 32 DoD, 11 cancer, 5 long-term) | Conclusions cover general acute and critical-access hospitals only | These types are exempt from the programmes, so their values are structurally absent; imputing them would invent data |
 | 12 | Flag low survey counts | 759 hospitals with < 100 surveys | Noisy scores stay in | Dropping them would bias toward large hospitals; the flag allows filtering |
 | 13 | Range checks; flag extreme values | 0 range violations; 240 hospitals (5.2%) have a value beyond 3 × IQR | Means and regressions are pulled by them | They are mostly real (overloaded EDs, 132 in "left without being seen"); the sensitivity analysis measures the effect |
@@ -263,6 +276,83 @@ Which hospitals are included (missing-data rule and size threshold) matters far 
 Median imputation consistently pulls correlations toward zero, which is the expected
 cost of putting many hospitals at one identical value.
 
+### 7.5 Ownership — do for-profit hospitals differ from non-profits, and why?
+
+**Question.** For-profit hospitals looked worse on several measures in the group comparison
+(§7.3). Is that because of ownership, or because for-profits are a different kind of hospital
+in different places, serving different patients?
+
+**Method.** For each of 14 measures, a regression of the measure on a for-profit indicator,
+adding controls one step at a time (`/api/analysis/ownership`):
+
+| Step | Controls | Sample |
+|---|---|---|
+| 1 | none (the plain difference in means) | all in-scope for-profit and non-profit hospitals |
+| 2 | + size (log discharges), critical access status, ED volume | hospitals with a size value |
+| 3 | + state (fixed effects) | same |
+| 4 | same as step 3 | only hospitals with income data |
+| 5 | + low-income patient share (`dual_pct`) | same as step 4 |
+
+Step 4 exists so that the change from step 4 to step 5 isolates the effect of adding income;
+comparing step 3 with step 5 would mix the income control with the change of sample. Standard
+errors are clustered by state, because hospitals in one state share markets and regulation.
+The user chooses which for-profit group to compare (investor-owned, physician-owned, or both),
+the measure shown by income group, and the confidence level.
+
+**Who the groups are.** Investor-owned hospitals are 58% in the South (non-profits 29%), only 9%
+critical access (29%), and smaller (median 1,366 vs 1,750 discharges). They do not serve poorer
+patients on average: their median low-income share is 19.1% against 20.9%, although they are
+over-represented in both the wealthiest (28% vs 17%) and the poorest (21% vs 19%) income groups.
+
+**Results, investor-owned vs non-profit** (gap = for-profit minus non-profit):
+
+| Measure | 1. Raw | 3. + size, type, ED, state | 5. + income | Explained by income |
+|---|---|---|---|---|
+| Readmission rate (pts) | +0.51 | +0.41 | +0.41 | 12% |
+| Heart failure readmission (pts) | +0.41 | +0.37 | +0.31 | 17% |
+| 30-day mortality (pts) | +0.26 | +0.14 | +0.13 | 7% |
+| "Would recommend" (0-100) | −3.0 | −2.9 | −2.8 | 11% |
+| Discharge information (0-100) | −3.3 | −2.6 | −2.4 | 9% |
+| Staff flu vaccination (pts) | −14.2 | −11.9 | −12.6 | 1% |
+| CMS star rating | −0.53 | −0.50 | −0.39 | 20% |
+| Readmission payment penalty (pts) | +0.08 | +0.14 | +0.14 | 3% |
+| Minutes in the ED | −16.0 | −14.5 | −16.8 | (for-profits faster) |
+| ED patients leaving unseen (pts) | −0.29 | −0.27 | −0.35 | (for-profits better) |
+| Patient safety composite (PSI 90) | −0.04 | −0.02 | −0.03 | (for-profits better) |
+| Sepsis care (pts) | −0.9 | −3.1 | −2.4 | not significant at any step |
+
+After full adjustment investor-owned hospitals are clearly worse on 10 of 14 measures and clearly
+better on 3. Within each of the five income groups the readmission gap stays positive, from
++0.33 to +0.60 points, with every 95% interval above zero.
+
+**Surprises.**
+- *Location explains about half of the mortality gap and almost none of the patient-experience
+  gap.* Adding state moves mortality from +0.26 to +0.14 but leaves "would recommend" unchanged.
+- *Income explains little.* The low-income share predicts readmissions on its own (rank
+  correlation 0.24) but removes only 12% of the ownership gap, because for-profits do not, on
+  average, have poorer patients.
+- *Size adjustment can increase a gap.* The unadjusted readmission penalty gap (+0.08) nearly
+  doubles once critical access status is controlled for, because critical access hospitals
+  (mostly non-profit) are not penalised at all.
+- *Physician-owned hospitals tell the opposite story.* Unadjusted, they have 0.71 points lower
+  readmission than non-profits. 81% of them are in the wealthiest income group (median
+  low-income share 4.9%), 47% have no emergency department and 77% have no star rating. Adding
+  income removes 71% of their readmission advantage (−0.63 to −0.18). Their good numbers are
+  largely about who their patients are.
+
+**Validation.**
+- *Arithmetic check (tested):* the step-1 gap equals the difference in group means; steps 4 and 5
+  use exactly the same hospitals; the income-group sample sizes add up to the step-5 sample.
+- *External cross-check:* CMS's own readmission penalty already compares each hospital only with
+  others in the same income group. Investor-owned hospitals still pay a 0.14-point larger penalty,
+  which agrees with the step-5 result from an independent calculation.
+- *Matched pairs (exploratory, not in the API):* pairing each investor-owned hospital with the
+  nearest-sized non-profit in the same state and type (604 pairs) gave the same signs and similar
+  sizes: readmission +0.47 points, star rating −0.57.
+- *What it does not guarantee:* that nothing else explains the gaps. Unmeasured differences in
+  case mix, rural isolation, nurse staffing, or system membership could. The income measure
+  covers Medicare patients only.
+
 ## 8. API design
 
 REST-style, read-only, JSON over `GET`. Full reference in [API.md](API.md); interactive
@@ -286,7 +376,7 @@ panel and link to the raw response, so the dashboard documents its own API use.
 
 ## 9. Dashboard design
 
-Six tabs follow the pipeline in order: Pipeline, Data, then the four analyses. Each
+Seven tabs follow the pipeline in order: Pipeline, Data, then the five analyses. Each
 analysis tab opens with the question it answers and ends with a one-sentence plain-language
 conclusion generated from the result.
 
@@ -301,6 +391,9 @@ conclusion generated from the result.
 | Prediction | Predicted-vs-actual scatter with the perfect-prediction diagonal; headline tiles put the baseline next to the model | An R² number alone hides how the model fails: here it visibly compresses predictions toward the mean | Overplotting in the centre (reduced with transparency) |
 | Importance | Horizontal bars, coloured by "quality measure" vs "hospital characteristic" | A coefficient table is harder to scan | Correlated features share importance |
 | Group comparison | Dot with confidence-interval bar, and a dashed overall-mean line | **Bar chart:** bars must start at zero, and 16.07 vs 16.47 would look identical. **Box plot:** shows spread of hospitals, not uncertainty of the mean, which is the question asked | The axis is zoomed, which can exaggerate small gaps; the caption warns, and the effect size is stated in words |
+| Ownership: who they are | Side-by-side profile table (size, critical access, region, income) before any gap is shown | Jumping straight to the gaps invites a causal reading; showing how different the groups are first explains why adjustment is needed | — |
+| Ownership: gaps | Forest plot, one row per measure, three markers (raw, state-adjusted, income-adjusted) in standard-deviation units, signed so right = for-profit worse | **Grouped bar chart:** bars for 14 measures × 3 steps in different units cannot share an axis; standardising and signing by "worse" puts all on one scale and makes "does it cross zero" the visual question | SD units hide the real size; the table below gives every gap in the measure's own units |
+| Ownership: by income | Dot with interval for each of the five CMS income groups; hollow dots where fewer than 10 for-profits | A single interaction coefficient hides whether the gap is consistent; five dots show it directly | The groups are quintiles of all programme hospitals, not equal-sized for each ownership type |
 | Sensitivity | Forest plot: 27 rows, zero line, default marked with a diamond | A table of 27 correlations hides the pattern; the zero line makes "does it change sign" visible at a glance | — |
 
 **Parameters change interpretation, and the interface shows that.** Raising k splits
@@ -428,6 +521,12 @@ importance, and the list of features excluded to prevent leakage.
 the effect size stated in words.
 
 ![Compare tab](screenshots/compare.png)
+
+**Ownership tab.** Profile of the two groups, the gap on 14 measures before and after
+adjustment for size, state and patient income, and the readmission gap within each income group.
+Demonstrates an analysis that adds a second data source and a user-chosen comparison.
+
+![Ownership tab](screenshots/ownership.png)
 
 **Sensitivity tab.** One correlation under 27 cleaning scenarios, with the default pipeline
 marked and a verdict on robustness.

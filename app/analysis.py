@@ -9,6 +9,7 @@ Analyses (beyond descriptive statistics)
     predict()              cross-validated regression vs a naive baseline
     compare()              group differences with bootstrap confidence intervals
     sensitivity()          how one finding moves under 27 alternative cleaning choices
+    ownership()            for-profit vs non-profit gaps, step by step adjusted for size, state and patient income
 
 Descriptive
     summary(), correlations()
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import statsmodels.formula.api as smf
 from scipy import stats
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
@@ -543,5 +545,153 @@ def sensitivity(df: pd.DataFrame, x: str = "px_recommend", y: str = "readm_hosp_
             "Median imputation pulls correlations toward zero because imputed hospitals all sit at the same point. "
             "It is included to show that cost, not because it is recommended here.",
             "Intervals use the Fisher z approximation and treat hospitals as independent.",
+        ],
+    })
+
+
+# ------------------------------------------------------------------ 5. ownership
+OWNERSHIP_MEASURES = [
+    "readm_hosp_wide", "readm_hf", "readm_pn", "mort_hosp_wide", "psi_90", "ed_minutes", "left_unseen_pct",
+    "staff_flu_vax_pct", "sepsis_care_pct", "px_recommend", "px_discharge_info", "px_nurse_comm",
+    "overall_rating", "hrrp_penalty_pct",
+]
+OWNERSHIP_GROUPS = {
+    "proprietary": ("Proprietary (investor-owned)", ["Proprietary"]),
+    "physician": ("Physician-owned", ["Physician"]),
+    "all_for_profit": ("All for-profit", ["Proprietary", "Physician"]),
+}
+# Nested adjustment ladder. Each step adds controls; step 4 repeats step 3 on the
+# smaller sample that has income data, so step 4 -> 5 isolates the effect of income.
+OWNERSHIP_SPECS = [
+    ("raw", "No adjustment", "1", False),
+    ("structure", "+ size, hospital type, ED volume", "logd + cah + C(edv)", False),
+    ("state", "+ state", "logd + cah + C(edv) + C(state)", False),
+    ("state_income_sample", "Same, hospitals with income data", "logd + C(edv) + C(state)", True),
+    ("income", "+ low-income patient share", "logd + C(edv) + C(state) + dual_pct", True),
+]
+
+
+def _ownership_frame(df: pd.DataFrame, comparison: str) -> pd.DataFrame:
+    if comparison not in OWNERSHIP_GROUPS:
+        raise AnalysisError(f"comparison must be one of {list(OWNERSHIP_GROUPS)}")
+    fp_labels = OWNERSHIP_GROUPS[comparison][1]
+    s = _scope(df)
+    s = s[s["ownership_raw"].isin(fp_labels) | (s["ownership"] == "Non-profit")].copy()
+    s["fp"] = s["ownership_raw"].isin(fp_labels).astype(int)
+    s["logd"] = np.log10(s["discharges"].clip(lower=1))
+    s["cah"] = (s["hospital_type"] == "Critical Access Hospitals").astype(int)
+    s["edv"] = s["ed_volume"].fillna("none")
+    return s
+
+
+def _fp_gap(data: pd.DataFrame, measure: str, rhs: str, alpha: float) -> dict | None:
+    x = data.dropna(subset=[measure])
+    if x["fp"].sum() < 10 or (x["fp"] == 0).sum() < 10:
+        return None
+    # Drop controls that do not vary in this sample (e.g. no critical access hospitals
+    # report the HRRP penalty), which would otherwise make the design matrix singular.
+    terms = [t for t in rhs.split(" + ")
+             if not (t in ("cah", "dual_pct") and x[t].nunique() < 2)
+             and not (t.startswith("C(") and x[t[2:-1]].nunique() < 2)]
+    rhs = " + ".join(terms) or "1"
+    # Standard errors clustered by state: hospitals in one state share markets and regulation.
+    r = smf.ols(f"{measure} ~ fp + {rhs}", data=x).fit(
+        cov_type="cluster", cov_kwds={"groups": pd.factorize(x["state"])[0]})
+    lo, hi = r.conf_int(alpha=alpha).loc["fp"]
+    return {"gap": r.params["fp"], "ci_low": lo, "ci_high": hi, "p_value": r.pvalues["fp"],
+            "n": int(r.nobs), "n_for_profit": int(x["fp"].sum())}
+
+
+def ownership(df: pd.DataFrame, comparison: str = "proprietary", measure: str = "readm_hosp_wide",
+              confidence: float = 0.95) -> dict:
+    """Gap between for-profit and non-profit hospitals on each measure under a ladder of
+    increasingly strict adjustments, plus the gap by patient-income quintile for one measure."""
+    if measure not in OWNERSHIP_MEASURES:
+        raise AnalysisError(f"measure must be one of {OWNERSHIP_MEASURES}")
+    if not 0.5 <= confidence <= 0.999:
+        raise AnalysisError("confidence must be between 0.5 and 0.999.")
+    alpha = 1 - confidence
+    s = _ownership_frame(df, comparison)
+    sized = s.dropna(subset=["logd"])
+    income = sized.dropna(subset=["dual_pct"])
+    d = load_dictionary().set_index("column")
+
+    results = []
+    for m in OWNERSHIP_MEASURES:
+        sd = float(s[m].std())
+        direction = d.loc[m, "better_direction"]
+        sign = 1 if direction == "lower" else -1
+        row = {"measure": m, "label": d.loc[m, "description"], "unit": d.loc[m, "unit"],
+               "better_direction": direction, "sd": sd,
+               "mean_for_profit": s.loc[s["fp"] == 1, m].mean(), "mean_non_profit": s.loc[s["fp"] == 0, m].mean(),
+               "specs": {}}
+        for key, _, rhs, needs_income in OWNERSHIP_SPECS:
+            data = income if needs_income else (s if key == "raw" else sized)
+            g = _fp_gap(data, m, rhs, alpha)
+            if g:
+                # "worse_sd": the gap in standard deviations, signed so that positive = for-profit worse.
+                ends = sorted([sign * g["ci_low"] / sd, sign * g["ci_high"] / sd])
+                g.update(worse_sd=sign * g["gap"] / sd, worse_sd_low=ends[0], worse_sd_high=ends[1])
+            row["specs"][key] = g
+        a, b = row["specs"].get("state_income_sample"), row["specs"].get("income")
+        # Only meaningful when there is a clear gap to explain (otherwise the ratio of two
+        # near-zero numbers can be anything).
+        row["share_of_gap_explained_by_income"] = (
+            1 - b["gap"] / a["gap"]) if a and b and a["p_value"] < 0.05 else None
+        results.append(row)
+
+    # Gap for the chosen measure within each income quintile (interaction model).
+    by_income = []
+    x = income.dropna(subset=[measure]).copy()
+    if x["fp"].sum() >= 25:
+        x["q"] = x["hrrp_peer_group"].astype(int)
+        r = smf.ols(f"{measure} ~ fp * C(q) + logd + C(edv) + C(state)", data=x).fit(cov_type="HC1")
+        V, z = r.cov_params(), stats.norm.ppf(1 - alpha / 2)
+        q0 = x["q"].min()
+        for q in sorted(x["q"].unique()):
+            terms = ["fp"] + ([f"fp:C(q)[T.{q}]"] if q != q0 else [])
+            terms = [t for t in terms if t in r.params.index]
+            est = float(r.params[terms].sum())
+            se = float(np.sqrt(V.loc[terms, terms].values.sum()))
+            sub = x[x["q"] == q]
+            by_income.append({"peer_group": int(q), "gap": est, "ci_low": est - z * se, "ci_high": est + z * se,
+                              "n_for_profit": int(sub["fp"].sum()), "n_non_profit": int((sub["fp"] == 0).sum()),
+                              "reliable": bool(sub["fp"].sum() >= 10),
+                              "dual_pct_min": sub["dual_pct"].min(), "dual_pct_max": sub["dual_pct"].max()})
+
+    def profile(g: pd.DataFrame) -> dict:
+        return {"n": int(len(g)), "median_discharges": g["discharges"].median(),
+                "critical_access_share": (g["hospital_type"] == "Critical Access Hospitals").mean(),
+                "no_emergency_dept_share": 1 - g["emergency_services"].mean(),
+                "no_star_rating_share": g["overall_rating"].isna().mean(),
+                "region_share": g["region"].value_counts(normalize=True).to_dict(),
+                "median_dual_pct": g["dual_pct"].median(), "dual_pct_known": int(g["dual_pct"].notna().sum()),
+                "income_quintile_share": {str(int(k)): v for k, v in
+                                          g["hrrp_peer_group"].value_counts(normalize=True).sort_index().items()},
+                "top_states": g["state"].value_counts().head(5).to_dict()}
+
+    return jsonable({
+        "analysis": "ownership",
+        "params": {"comparison": comparison, "measure": measure, "confidence": confidence},
+        "comparison_label": OWNERSHIP_GROUPS[comparison][0],
+        "specs": [{"key": k, "label": lab, "controls": rhs, "income_sample_only": inc}
+                  for k, lab, rhs, inc in OWNERSHIP_SPECS],
+        "profiles": {"for_profit": profile(s[s["fp"] == 1]), "non_profit": profile(s[s["fp"] == 0])},
+        "results": results,
+        "by_income_quintile": {"measure": measure, "label": d.loc[measure, "description"], "groups": by_income},
+        "validation": {
+            "method": "OLS of each measure on a for-profit indicator plus controls; standard errors clustered by state.",
+            "ladder": "Each step adds controls. Step 4 repeats step 3 on hospitals with income data, so the change "
+                      "from step 4 to step 5 is the effect of adding income alone.",
+            "income_proxy": "dual_pct: share of Medicare stays by patients also on full Medicaid (CMS HRRP FY 2027 "
+                            "file). Available only for inpatient-payment-system acute hospitals, so steps 4-5 exclude "
+                            "critical access, VA and Maryland hospitals.",
+            "cross_check": "CMS's own readmission penalty (hrrp_penalty_pct) already compares hospitals only within "
+                           "their income quintile.",
+        },
+        "notes": [
+            "Positive 'worse_sd' means the for-profit group does worse on that measure, in standard deviations.",
+            "The income proxy covers Medicare patients only; it says nothing about privately insured or uninsured patients.",
+            "Observational, hospital-level comparison: a gap that survives adjustment is not proof that ownership causes it.",
         ],
     })

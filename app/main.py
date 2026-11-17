@@ -248,6 +248,17 @@ def sensitivity(
     return run_cached("sensitivity", A.sensitivity, x=x, y=y)
 
 
+@app.get("/api/analysis/ownership", tags=["analysis"],
+         summary="5. For-profit vs non-profit, adjusted step by step for size, state and patient income")
+def ownership(
+    comparison: Literal["proprietary", "physician", "all_for_profit"] = Query(
+        "proprietary", description="Which for-profit hospitals to compare with non-profits"),
+    measure: str = Query("readm_hosp_wide", description=f"Measure for the by-income breakdown; one of {A.OWNERSHIP_MEASURES}"),
+    confidence: float = Query(0.95, ge=0.5, le=0.999, description="Confidence level of the intervals"),
+):
+    return run_cached("ownership", A.ownership, comparison=comparison, measure=measure, confidence=confidence)
+
+
 # ----------------------------------------------------------------- dashboard
 @app.get("/", include_in_schema=False)
 def index():

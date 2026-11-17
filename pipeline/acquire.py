@@ -21,7 +21,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import io
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -40,6 +42,17 @@ DATASETS = {
     "hcahps": "dgck-syfz",         # Patient survey (HCAHPS), long format
     "timely": "yv7e-xc69",         # Timely and Effective Care (ED waits etc.), long format
     "footnotes": "y9us-9xdf",      # Footnote Crosswalk (code -> meaning), used to explain missingness
+}
+
+# Patient income proxy. Not in the Provider Data Catalog: CMS posts it as a zip on
+# the yearly inpatient payment-rule pages. FY 2027 covers discharges July 2023 -
+# June 2025, which overlaps the Care Compare readmission window (July 2022 - June 2025).
+HRRP = {
+    "key": "hrrp",
+    "title": "FY 2027 IPPS Final Rule: Hospital Readmissions Reduction Program Supplemental Data File",
+    "zip_url": "https://www.cms.gov/files/zip/fy-2027-hospital-readmissions-reduction-program-supplemental-data-file.zip",
+    "landing_page": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/archived-supplemental-data-files/fy-2027-ipps-final-rule-hospital-readmissions-reduction-program-supplemental-data-file",
+    "member": "FR FY 2027 Tab.txt",   # tab-separated export of the main worksheet
 }
 
 # Note: CMS's edge firewall returned 403 for a custom User-Agent string during
@@ -100,7 +113,36 @@ def acquire(force: bool = False) -> dict:
         }
         MANIFEST.write_text(json.dumps(manifest, indent=2))
 
+    acquire_hrrp(manifest, force)
     return manifest
+
+
+def acquire_hrrp(manifest: dict, force: bool = False) -> None:
+    """Download the HRRP supplemental zip and keep its main worksheet, unchanged, as hrrp.tsv."""
+    dest = RAW_DIR / f"{HRRP['key']}.tsv"
+    if dest.exists() and HRRP["key"] in manifest and not force:
+        print(f"[skip] {HRRP['key']}: already downloaded ({manifest[HRRP['key']]['rows']} rows)")
+        return
+    print(f"[get ] {HRRP['key']}: {HRRP['zip_url']}")
+    blob = get_with_retry(HRRP["zip_url"]).content
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        name = next(n for n in z.namelist() if n.endswith(HRRP["member"]) and "Case Info" not in n)
+        data = z.read(name)
+        member_date = "%04d-%02d-%02d" % z.getinfo(name).date_time[:3]
+    dest.write_bytes(data)
+    manifest[HRRP["key"]] = {
+        "dataset_id": "HRRP-FY2027-supplemental",
+        "title": HRRP["title"],
+        "source_modified": member_date,
+        "source_released": None,
+        "download_url": HRRP["zip_url"],
+        "landing_page": HRRP["landing_page"],
+        "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "bytes": len(data),
+        "rows": data.count(b"\n") - 2,  # minus title line and header line
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    MANIFEST.write_text(json.dumps(manifest, indent=2))
 
 
 if __name__ == "__main__":

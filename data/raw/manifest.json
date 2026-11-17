@@ -70,5 +70,17 @@
     "bytes": 3456,
     "rows": 32,
     "sha256": "5214e1468fb04c5cdeac8920f2c446cccaa65e2f6f929424cd228042a52d963e"
+  },
+  "hrrp": {
+    "dataset_id": "HRRP-FY2027-supplemental",
+    "title": "FY 2027 IPPS Final Rule: Hospital Readmissions Reduction Program Supplemental Data File",
+    "source_modified": "2026-10-07",
+    "source_released": null,
+    "download_url": "https://www.cms.gov/files/zip/fy-2027-hospital-readmissions-reduction-program-supplemental-data-file.zip",
+    "landing_page": "https://www.cms.gov/medicare/payment/prospective-payment-systems/acute-inpatient-pps/archived-supplemental-data-files/fy-2027-ipps-final-rule-hospital-readmissions-reduction-program-supplemental-data-file",
+    "retrieved_at": "2026-11-17T20:55:14+00:00",
+    "bytes": 542639,
+    "rows": 2913,
+    "sha256": "04cf02f538e7b6565071ef876f582970cc176fce49626a713c2a2bb8d73e32e5"
   }
 }

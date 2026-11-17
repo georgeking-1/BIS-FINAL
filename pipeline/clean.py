@@ -333,6 +333,29 @@ def build_wide(long: pd.DataFrame) -> pd.DataFrame:
         "`discharges` counts only the patients eligible for that one measure, so it understates true size "
         "and is missing for hospitals without the measure. It is a proxy, not a bed count.", len(wide), len(wide))
 
+    # ---- patient income proxy (HRRP supplemental file) -------------------------
+    hr = pd.read_csv(RAW / "hrrp.tsv", sep="	", skiprows=1, dtype=str, encoding="latin-1")
+    hr.columns = [c.strip() for c in hr.columns]
+    n_raw = len(hr)
+    hr = hr[hr["Hospital CCN"].str.fullmatch(r"[0-9A-Z]{6}", na=False)]   # drops the "End of worksheet" footer
+    hr = hr.set_index("Hospital CCN")
+    wide["dual_pct"] = wide["facility_id"].map(pd.to_numeric(hr["Dual proportion"], errors="coerce") * 100)
+    wide["hrrp_peer_group"] = wide["facility_id"].map(pd.to_numeric(hr["Peer group assignment"], errors="coerce"))
+    wide["hrrp_penalty_pct"] = wide["facility_id"].map(
+        pd.to_numeric(hr["Payment reduction percentage"].str.rstrip("%"), errors="coerce"))
+    matched = int(wide["dual_pct"].notna().sum())
+    by_type = wide.loc[wide["dual_pct"].notna(), "hospital_type"].value_counts().to_dict()
+    log("Join patient income proxy (dual-eligible share) from the HRRP file",
+        "Adds `dual_pct`: the percent of a hospital's Medicare stays (July 2023 - June 2025) whose patient was "
+        "also enrolled in full Medicaid, which requires low income. Also adds the HRRP peer group (quintile of "
+        "dual_pct) and the readmission payment penalty. Joined on the 6-character CCN.",
+        f"{len(hr):,} of {n_raw:,} file rows are hospitals (1 footer row dropped); matched {matched:,} hospitals: "
+        f"{json.dumps(by_type)}; {len(hr) - matched} file hospitals not in the general file",
+        "Only inpatient-payment-system hospitals are in the programme, so critical access, VA, Maryland and most "
+        "specialty hospitals get NULL. Any analysis adjusting for income is therefore limited to general acute "
+        "care hospitals outside Maryland. It measures Medicare patients only, and its window is one year shorter "
+        "than the Care Compare readmission window.", len(wide), len(wide))
+
     # ---- flags instead of deletions ------------------------------------------
     wide["in_scope"] = wide["hospital_type"].isin(IN_SCOPE_TYPES).astype(int)
     out_scope = wide.loc[wide["in_scope"] == 0, "hospital_type"].value_counts().to_dict()
@@ -422,6 +445,9 @@ def build_dictionary(wide: pd.DataFrame) -> pd.DataFrame:
         "in_scope": ("integer", "1 if the hospital type is included in analyses by default", "0/1", None, "derived"),
         "n_measures_present": ("integer", "How many of the 23 measure columns are non-missing", "0-23", None, "derived"),
         "low_survey_n": ("integer", "1 if fewer than 100 surveys were completed", "0/1", None, "derived"),
+        "dual_pct": ("real", "Percent of Medicare stays by patients also on full Medicaid (low-income proxy)", "%", None, "hrrp:Dual proportion"),
+        "hrrp_peer_group": ("real", "HRRP peer group: quintile of dual_pct (1 = fewest low-income patients)", "1-5", None, "hrrp:Peer group assignment"),
+        "hrrp_penalty_pct": ("real", "Readmission payment penalty for FY 2027", "% of DRG payments", "lower", "hrrp:Payment reduction percentage"),
         "has_extreme_value": ("integer", "1 if any measure is beyond 3 x IQR from the quartiles", "0/1", None, "derived"),
     }
     for col, (src, mid, label, unit, direction) in MEASURES.items():

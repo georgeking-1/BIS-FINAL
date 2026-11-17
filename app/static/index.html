@@ -22,7 +22,8 @@
   <button role="tab" data-tab="clusters">3 · Clusters</button>
   <button role="tab" data-tab="predict">4 · Predict</button>
   <button role="tab" data-tab="compare">5 · Compare</button>
-  <button role="tab" data-tab="sensitivity">6 · Sensitivity</button>
+  <button role="tab" data-tab="ownership">6 · Ownership</button>
+  <button role="tab" data-tab="sensitivity">7 · Sensitivity</button>
 </nav>
 
 <main>
@@ -203,6 +204,46 @@
     <div id="g-test"></div>
     <div class="scroll"><table id="g-table"></table></div>
     <div class="apicall" data-for="compare"></div>
+  </div>
+</section>
+
+<!-- ============================ OWNERSHIP ============================ -->
+<section id="tab-ownership" class="tab" hidden>
+  <p class="lede"><b>Question:</b> do for-profit hospitals differ from non-profits, and do the gaps survive once we account for size, location and how poor the patients are?</p>
+  <div class="card">
+    <div class="controls">
+      <label>For-profit group <select id="o-comp">
+        <option value="proprietary">Investor-owned (proprietary)</option>
+        <option value="physician">Physician-owned</option>
+        <option value="all_for_profit">All for-profit</option></select></label>
+      <label>Measure for the income breakdown <select id="o-measure"></select></label>
+      <label>Confidence level <span class="val" id="o-conf-val">95%</span>
+        <input type="range" id="o-conf" min="80" max="99" value="95"></label>
+      <button class="btn" id="o-go">Compare ownership</button>
+    </div>
+  </div>
+  <div class="status" id="o-status"></div>
+  <div class="tiles" id="o-tiles"></div>
+  <div class="card">
+    <h2>The two groups are different kinds of hospitals</h2>
+    <p class="hint">Before comparing quality, compare who they are. Differences here are why the raw gaps need adjusting.</p>
+    <div class="scroll"><table id="o-profile"></table></div>
+  </div>
+  <div class="card">
+    <h2>Gap on each measure, before and after adjustment</h2>
+    <p class="hint">Right of the zero line = the for-profit group does <b>worse</b>; left = better. Units are standard deviations so that different measures share one scale. Bars are confidence intervals. If the three markers for a measure stay on the same side of zero, the gap is not explained by size, location or patient income.</p>
+    <div id="chart-own" class="chart xxl"></div>
+  </div>
+  <div class="card">
+    <h2 id="o-inc-title">Gap within each patient-income group</h2>
+    <p class="hint">Hospitals are split into five groups by their share of low-income (Medicare + Medicaid) patients, as CMS does for readmission penalties. Each dot is the for-profit minus non-profit gap within that group, in the measure's own units, adjusted for size, ED volume and state. Hollow dots have fewer than 10 for-profit hospitals and should not be read.</p>
+    <div id="chart-own-inc" class="chart md"></div>
+  </div>
+  <div class="card">
+    <h2>All adjustment steps, in each measure's own units</h2>
+    <div id="o-valid"></div>
+    <div class="scroll"><table id="o-table"></table></div>
+    <div class="apicall" data-for="ownership"></div>
   </div>
 </section>
 

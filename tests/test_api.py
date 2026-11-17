@@ -117,3 +117,29 @@ def test_invalid_parameters_return_422(path, params):
 
 def test_unknown_hospital_returns_404():
     assert client.get("/api/hospitals/999999").status_code == 404
+
+
+# ---- ownership analysis ---------------------------------------------------------
+def test_ownership_ladder_and_income_sample():
+    r = get("/api/analysis/ownership")
+    assert [s["key"] for s in r["specs"]] == ["raw", "structure", "state", "state_income_sample", "income"]
+    readm = next(x for x in r["results"] if x["measure"] == "readm_hosp_wide")
+    # income-adjusted models must use fewer hospitals than the state model (critical access etc. drop out)
+    assert readm["specs"]["income"]["n"] == readm["specs"]["state_income_sample"]["n"] < readm["specs"]["state"]["n"]
+    assert readm["specs"]["state"]["ci_low"] <= readm["specs"]["state"]["gap"] <= readm["specs"]["state"]["ci_high"]
+    # raw gap must equal the plain difference in group means
+    assert abs(readm["specs"]["raw"]["gap"] - (readm["mean_for_profit"] - readm["mean_non_profit"])) < 1e-5  # JSON rounds to 6 dp
+
+
+def test_ownership_income_quintiles_cover_income_sample():
+    r = get("/api/analysis/ownership", measure="readm_hosp_wide")
+    groups = r["by_income_quintile"]["groups"]
+    assert [g["peer_group"] for g in groups] == [1, 2, 3, 4, 5]
+    readm = next(x for x in r["results"] if x["measure"] == "readm_hosp_wide")
+    assert sum(g["n_for_profit"] + g["n_non_profit"] for g in groups) == readm["specs"]["income"]["n"]
+
+
+@pytest.mark.parametrize("params", [{"comparison": "nonsense"}, {"measure": "name"}, {"confidence": 0.2}])
+def test_ownership_invalid_parameters(params):
+    r = client.get("/api/analysis/ownership", params=params)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_parameter"

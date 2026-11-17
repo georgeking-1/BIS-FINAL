@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 data/raw/*.csv
 data/hospitals.sqlite
+data/raw/*.tsv
+data/raw/hrrp_fy2027/
