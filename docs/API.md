@@ -30,6 +30,15 @@ page, generated from the code, is at `/docs`; the OpenAPI schema is at `/openapi
   `notes` (caveats), and `meta` (`cached`: boolean, `elapsed_ms`: number).
 - **Scope:** analyses use hospitals with `in_scope = 1` (acute care, critical access, VA).
 
+Liveness check, useful before scripting against the API:
+
+```bash
+curl "http://127.0.0.1:8000/api/health"
+```
+```json
+{"status": "ok", "hospitals": 5435, "cache_entries": 0}
+```
+
 ## Errors
 
 | Status | When | Body |
@@ -67,6 +76,36 @@ No parameters. Response:
 | `columns[].missing_pct_in_scope` | number | percent missing among in-scope hospitals |
 | `group_columns` | array of string | valid `group_by` values |
 | `default_cluster_features` | array of string | default `features` for clustering |
+
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "table": "hospitals",
+ "primary_key": "facility_id",
+ "columns": [
+  {
+   "column": "facility_id",
+   "type": "text",
+   "description": "CMS Certification Number, 6 characters, primary key",
+   "unit": null,
+   "better_direction": null,
+   "source": "general",
+   "is_measure": 0,
+   "missing_pct_in_scope": 0.0
+  },
+  "... 49 more"
+ ],
+ "group_columns": [
+  "ownership",
+  "... 5 more"
+ ],
+ "default_cluster_features": [
+  "readm_hosp_wide",
+  "... 8 more"
+ ]
+}
+```
 
 ### `GET /api/hospitals`
 
@@ -115,11 +154,140 @@ Response: `hospital` (one row object) and `measures[]`, each with `measure_id`,
 scores), `denominator`, `compared_to_national`, `footnote` (CMS code explaining a
 missing value), `start_date`, `end_date` (ISO dates). 404 if the id is unknown.
 
+```bash
+curl "http://127.0.0.1:8000/api/hospitals/010001"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "hospital": {
+  "facility_id": "010001",
+  "name": "Southeast Health Medical Center",
+  "city": "Dothan",
+  "state": "AL",
+  "zip_code": "36301",
+  "county": "Houston",
+  "hospital_type": "Acute Care Hospitals",
+  "ownership_raw": "Government - Hospital District or Authority",
+  "emergency_services": 1,
+  "birthing_friendly": 1,
+  "overall_rating": 4.0,
+  "overall_rating_footnote": null,
+  "ownership": "Government (state/local)",
+  "region": "South",
+  "px_cleanliness": 85.0,
+  "px_nurse_comm": 91.0,
+  "px_doctor_comm": 91.0,
+  "px_staff_responsive": 80.0,
+  "px_med_comm": 77.0,
+  "px_discharge_info": 86.0,
+  "px_restfulness": 82.0,
+  "px_care_coord": 87.0,
+  "px_overall": 90.0,
+  "px_recommend": 92.0,
+  "mort_hosp_wide": 4.4,
+  "readm_hosp_wide": 16.3,
+  "staff_flu_vax_pct": 90.0,
+  "mort_copd": 9.1,
+  "mort_hf": 10.4,
+  "mort_pn": 16.9,
+  "ed_minutes": 207.0,
+  "left_unseen_pct": 3.0,
+  "psi_90": 0.96,
+  "readm_copd": 20.4,
+  "readm_hf": 19.9,
+  "readm_pn": 15.6,
+  "sepsis_care_pct": 58.0,
+  "px_star": 3.0,
+  "survey_n": 1977.0,
+  "survey_response_pct": 18.0,
+  "discharges": 8168.0,
+  "ed_volume": "very high",
+  "ed_volume_level": 4.0,
+  "dual_pct": 18.24,
+  "hrrp_peer_group": 2.0,
+  "hrrp_penalty_pct": 0.04,
+  "in_scope": 1,
+  "n_measures_present": 23,
+  "low_survey_n": 0,
+  "has_extreme_value": 0
+ },
+ "measures": [
+  {
+   "measure_id": "COMP_HIP_KNEE",
+   "measure_name": "Rate of complications for hip/knee replacement patients",
+   "source": "complications",
+   "score": 3.8,
+   "score_text": null,
+   "denominator": 33.0,
+   "compared_to_national": null,
+   "footnote": null,
+   "start_date": "2023-04-01",
+   "end_date": "2025-03-31"
+  },
+  "... 175 more"
+ ]
+}
+```
+
 ### `GET /api/pipeline`
 
 Response: `sources[]` (file, dataset id, title, URL, release date, retrieval time,
 bytes, rows, sha256), `cleaning_log[]` (order, step, what_it_does, affected,
 rows_before, rows_after, cost_and_justification), `tables` (row counts), `footnotes[]`.
+
+```bash
+curl "http://127.0.0.1:8000/api/pipeline"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "sources": [
+  {
+   "file": "general",
+   "dataset_id": "xubh-q36u",
+   "title": "Hospital General Information",
+   "source_modified": "2026-10-26",
+   "source_released": "2026-11-12",
+   "download_url": "https://data.cms.gov/provider-data/sites/default/files/resources/d3bf87c5505155f549d603...",
+   "landing_page": "https://data.cms.gov/provider-data/dataset/xubh-q36u",
+   "retrieved_at": "2026-11-17T03:06:59+00:00",
+   "bytes": 1461350,
+   "rows": 5435,
+   "sha256": "ff2a82a7149975fb86348e7f901aa3bcd9f3701e8b0ecd0ab34702df193ff559"
+  },
+  "... 6 more"
+ ],
+ "cleaning_log": [
+  {
+   "order": 1,
+   "step": "Stack measure files into one tidy table",
+   "what_it_does": "The four measure files (readmissions, mortality/safety, timely care, patient survey) ha...",
+   "affected": "836,280 rows from 4 files",
+   "rows_before": 836280,
+   "rows_after": 836280,
+   "cost_and_justification": "No information loss. HCAHPS spreads its value across three columns depending on row typ..."
+  },
+  "... 15 more"
+ ],
+ "tables": {
+  "hospitals": 5435,
+  "measures_long": 836280,
+  "measures": 176,
+  "data_dictionary": 50,
+  "footnotes": 32
+ },
+ "footnotes": [
+  {
+   "code": "1",
+   "meaning": "The number of cases/patients is too few to report."
+  },
+  "... 31 more"
+ ]
+}
+```
 
 ### `GET /api/summary` and `GET /api/correlations`
 
@@ -129,6 +297,80 @@ the star-rating distribution, per-state averages, and for each measure `n`,
 
 `/api/correlations?method=spearman|pearson` returns `columns`, `labels`, `matrix`
 (square array) and `pairwise_n` (hospitals behind each cell).
+
+```bash
+curl "http://127.0.0.1:8000/api/summary"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "n_hospitals_total": 5435,
+ "n_in_scope": 4612,
+ "rating_counts": {
+  "1": 198,
+  "2": 659,
+  "3": 981,
+  "4": 944,
+  "5": 384
+ },
+ "rating_missing": 1446,
+ "measures": [
+  {
+   "column": "px_cleanliness",
+   "label": "Patient experience: cleanliness",
+   "n": 3154,
+   "missing_pct": 31.613,
+   "mean": 86.481,
+   "sd": 4.393,
+   "min": 68.0,
+   "p25": 84.0,
+   "median": 87.0,
+   "p75": 89.0,
+   "max": 99.0
+  },
+  "... 23 more"
+ ]
+}
+```
+
+```bash
+curl "http://127.0.0.1:8000/api/correlations?method=spearman"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "method": "spearman",
+ "columns": [
+  "px_cleanliness",
+  "... 23 more"
+ ],
+ "labels": [
+  "Patient experience: cleanliness",
+  "... 23 more"
+ ],
+ "matrix": [
+  [
+   1.0,
+   "... 3 more"
+  ],
+  "... 2 more"
+ ],
+ "pairwise_n": [
+  [
+   3154,
+   "... 3 more"
+  ],
+  "..."
+ ],
+ "note": "Pairwise deletion: each cell uses the hospitals that report both measures, so n differs...",
+ "meta": {
+  "cached": false,
+  "elapsed_ms": 252.8
+ }
+}
+```
 
 ---
 
@@ -158,11 +400,127 @@ Response fields: `n_in_scope`, `n_used`, `n_dropped`; `feature_labels`;
 curl "http://127.0.0.1:8000/api/analysis/clusters?k=4&features=readm_hosp_wide,mort_hosp_wide,ed_minutes,px_recommend"
 ```
 
+```bash
+curl "http://127.0.0.1:8000/api/analysis/clusters?k=3"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "analysis": "clusters",
+ "params": {
+  "k": 3,
+  "features": [
+   "readm_hosp_wide",
+   "... 8 more"
+  ],
+  "missing": "complete",
+  "seed": 0,
+  "min_discharges": 0
+ },
+ "n_in_scope": 4612,
+ "n_used": 2769,
+ "n_dropped": 1843,
+ "pca": {
+  "explained_variance": [
+   0.382,
+   0.191
+  ]
+ },
+ "clusters": [
+  {
+   "cluster": 0,
+   "n": 1156,
+   "centroid_z": {
+    "readm_hosp_wide": -0.256,
+    "mort_hosp_wide": 0.25,
+    "ed_minutes": -0.613
+   },
+   "mean_overall_rating": 3.491,
+   "median_discharges": 816.0
+  }
+ ],
+ "points": [
+  {
+   "facility_id": "010001",
+   "name": "Southeast Health Medical Center",
+   "state": "AL",
+   "cluster": 1,
+   "pc1": -0.102,
+   "pc2": 0.821,
+   "overall_rating": 4.0
+  },
+  "... 2768 more"
+ ],
+ "validation": {
+  "silhouette": 0.178,
+  "silhouette_reading": "0.5+ strong structure, 0.25-0.5 weak, below 0.25 clusters overlap heavily",
+  "inertia": 16576.599,
+  "external_check": {
+   "what": "Star rating was not used to form clusters. If clusters are meaningful, mean star rating...",
+   "kruskal_wallis_p": 0.0,
+   "rating_range_across_clusters": 1.065
+  }
+ },
+ "notes": [
+  "Features are z-scored first; otherwise ED minutes (range ~350) would dominate percentag...",
+  "The 2-D scatter is a PCA projection for display only. Clustering was done in the full f..."
+ ],
+ "meta": {
+  "cached": false,
+  "elapsed_ms": 532.6
+ }
+}
+```
+
 ### 1b. `GET /api/analysis/clusters/validation`
 
 Parameters: `k_min` (2), `k_max` (8), `features`, `missing`, `n_seeds` (6, range 2–12),
 `min_discharges`. Response: `by_k[]` with `k`, `silhouette`, `inertia`,
 `stability_ari_mean`, `stability_ari_min`, `smallest_cluster`; and `best_k_by_silhouette`.
+
+```bash
+curl "http://127.0.0.1:8000/api/analysis/clusters/validation?k_min=2&k_max=4"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "analysis": "cluster_validation",
+ "params": {
+  "k_min": 2,
+  "k_max": 4,
+  "features": [
+   "readm_hosp_wide",
+   "... 8 more"
+  ],
+  "missing": "complete",
+  "n_seeds": 6,
+  "min_discharges": 0
+ },
+ "n_used": 2769,
+ "by_k": [
+  {
+   "k": 2,
+   "silhouette": 0.202,
+   "inertia": 19086.061,
+   "stability_ari_mean": 0.998,
+   "stability_ari_min": 0.996,
+   "smallest_cluster": 1339
+  },
+  "... 2 more"
+ ],
+ "best_k_by_silhouette": 2,
+ "notes": [
+  "Adjusted Rand index compares cluster assignments from different random starts: 1 = iden...",
+  "Silhouette picks the k with the cleanest separation, which is not necessarily the most ..."
+ ],
+ "meta": {
+  "cached": false,
+  "elapsed_ms": 708.9
+ }
+}
+```
 
 ### 2. `GET /api/analysis/predict`
 
@@ -187,6 +545,79 @@ Response fields: `n_used`, `n_features`, `excluded_for_leakage[]`; `metrics` wit
 
 The first random-forest request for a given parameter set takes about 10 seconds;
 repeats are served from cache.
+
+```bash
+curl "http://127.0.0.1:8000/api/analysis/predict?target=readm_hosp_wide&model=ridge"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "analysis": "predict",
+ "params": {
+  "target": "readm_hosp_wide",
+  "model": "ridge",
+  "alpha": 10.0,
+  "folds": 5,
+  "missing": "median",
+  "include_structure": true,
+  "seed": 0
+ },
+ "target_label": "Hospital-wide 30-day readmission rate",
+ "n_used": 4308,
+ "n_features": 33,
+ "excluded_for_leakage": [
+  "readm_hosp_wide",
+  "... 4 more"
+ ],
+ "metrics": {
+  "r2_cv": 0.286,
+  "mae_cv": 0.705,
+  "rmse_cv": 0.937,
+  "baseline_r2_cv": -0.0,
+  "baseline_mae_cv": 0.824,
+  "fold_r2_sd": 0.043,
+  "target_sd": 1.108
+ },
+ "importance_kind": "standardised coefficient (change in target per +1 SD of feature)",
+ "importance": [
+  {
+   "feature": "mort_hosp_wide",
+   "label": "Hospital-wide 30-day mortality rate",
+   "group": "measure",
+   "value": 0.342
+  },
+  "... 19 more"
+ ],
+ "points": [
+  {
+   "facility_id": "010001",
+   "name": "Southeast Health Medical Center",
+   "state": "AL",
+   "actual": 16.3,
+   "predicted": 16.458
+  },
+  "... 4307 more"
+ ],
+ "validation": {
+  "method": "5-fold cross-validation, shuffled, seed 0. Every plotted prediction is out-of-fold: the...",
+  "baseline": "Predict the training-fold mean for every hospital (R2 ~ 0 by construction).",
+  "leakage_guards": [
+   "Same-family measures removed from features",
+   "... 2 more"
+  ],
+  "residual_vs_size_spearman": 0.212
+ },
+ "notes": [
+  "Coefficients describe association, not causation: these are observational, hospital-lev...",
+  "CMS risk-adjusts and shrinks rates toward the national mean, which compresses the targe..."
+ ],
+ "meta": {
+  "cached": false,
+  "elapsed_ms": 437.7
+ }
+}
+```
 
 ### 3. `GET /api/analysis/compare`
 
@@ -236,6 +667,67 @@ with `missing`, `outliers`, `min_discharges`, `n`, `pearson_r`, `ci_low`, `ci_hi
 
 ```bash
 curl "http://127.0.0.1:8000/api/analysis/sensitivity?x=ed_minutes&y=px_recommend"
+```
+
+```bash
+curl "http://127.0.0.1:8000/api/analysis/sensitivity?x=px_recommend&y=readm_hosp_wide"
+```
+Example response (real output, lists and long strings shortened):
+
+```json
+{
+ "analysis": "sensitivity",
+ "params": {
+  "x": "px_recommend",
+  "y": "readm_hosp_wide"
+ },
+ "x_label": "Patient experience: would recommend hospital",
+ "y_label": "Hospital-wide 30-day readmission rate",
+ "default": {
+  "missing": "pairwise",
+  "outliers": "keep",
+  "min_discharges": 0,
+  "n": 3147,
+  "pearson_r": -0.333,
+  "ci_low": -0.364,
+  "ci_high": -0.302,
+  "spearman_rho": -0.325,
+  "slope": -0.082,
+  "is_default": true
+ },
+ "scenarios": [
+  {
+   "missing": "pairwise",
+   "outliers": "keep",
+   "min_discharges": 0,
+   "n": 3147,
+   "pearson_r": -0.333,
+   "ci_low": -0.364,
+   "ci_high": -0.302,
+   "spearman_rho": -0.325,
+   "slope": -0.082,
+   "is_default": true
+  },
+  "... 26 more"
+ ],
+ "summary": {
+  "n_scenarios": 27,
+  "r_min": -0.349,
+  "r_max": -0.281,
+  "r_range": 0.068,
+  "sign_consistent": true,
+  "all_cis_exclude_zero": true,
+  "most_influential_choice": "missing"
+ },
+ "notes": [
+  "pairwise = hospitals reporting both measures; full_profile = hospitals reporting all 23...",
+  "... 2 more"
+ ],
+ "meta": {
+  "cached": false,
+  "elapsed_ms": 577.0
+ }
+}
 ```
 
 ### 5. `GET /api/analysis/ownership`

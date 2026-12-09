@@ -431,6 +431,7 @@ physician-level data, or to twenty years of quarterly releases, would raise n by
 | Clustering | k-means is O(n·k·p·iterations): fine. The silhouette is O(n²): already sampled at 2,000 points. Seed-stability multiplies the cost by the number of seeds and k values | validation takes minutes |
 | Prediction | Random forest is about O(trees · n log n · p) per fold: 10 s now, minutes at 10× | request timeouts |
 | Comparison | Bootstrap allocates an n_boot × n matrix per group: 1,000 × 1 M values = 8 GB | memory error |
+| Ownership | 70 regressions per request, each with ~50 state dummy columns (≈ 3 s now); cost grows with measures × states × rows | slow first request; more so with county or hospital-system fixed effects |
 | API | Analyses run inside the request, on one process; a long forest blocks other users. Cluster and predict responses include every point (about 0.5 MB now) | slow responses, large payloads |
 | Dashboard | SVG scatter plots slow down beyond about 10,000 points | laggy hover and zoom |
 | p grows | Complete-case filtering loses more hospitals with every added measure; distances become less meaningful in high dimensions; the correlation heatmap becomes unreadable past about 50 | shrinking, biased samples |
@@ -477,6 +478,7 @@ physician-level data, or to twenty years of quarterly releases, would raise n by
 | Measure redefined (e.g. the hospital-wide measures became "hybrid" versions) | Values not comparable with older releases | Reporting periods are stored per row | No cross-release comparison is attempted |
 | Download blocked or rate-limited | Acquisition fails | Retries with backoff; raw files are kept, so cleaning and serving still work | No mirror |
 | Stale cache | API serves results from the old database after a rebuild | Cache lives in process memory | The server must be restarted after re-running the pipeline; a cache key including the manifest checksum would fix it |
+| Income file goes out of step | A new HRRP year covers a different window, or CMS renames its worksheet columns; the income adjustment silently compares mismatched periods or fails to join | URL pinned to FY 2027; footer row and CCN pattern checked; match count logged (2,911 of 2,912) | No check that the HRRP window still overlaps the Care Compare window |
 | k-means instability | Different clusters on a different seed | Stability chart; default k = 3 | Users can still choose an unstable k |
 | Model brittleness | Coefficients change with a new release | Fold-to-fold R² spread is shown | No temporal validation |
 
@@ -492,6 +494,15 @@ hospitals; no time trends.
   feature subsampling gave 10 s and the same R² to two decimals.
 - Sharing one status line between clustering and its validation: the second result
   overwrote the first, found while testing in the browser.
+- Installing the Python environment inside the project folder: on Windows, pip failed
+  with a path-length error on a deeply nested folder. The environment now lives in a
+  short path outside the project, and the README says so.
+- Fitting the ownership regressions with every control on every sample: critical-access
+  status is constant among hospitals with income data, which made the design matrix
+  singular. Controls that do not vary in a sample are now dropped before fitting.
+- Using the raw ownership groups from cleaning: "For-profit" mixed investor-owned and
+  physician-owned hospitals, which behave in opposite ways (§7.5), so the ownership
+  analysis goes back to the raw CMS label to separate them.
 
 ## 13. Screenshots
 
