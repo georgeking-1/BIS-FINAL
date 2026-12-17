@@ -219,14 +219,15 @@ def build_long() -> pd.DataFrame:
         "collapse them into one `score` column, which assumes each row has exactly one meaningful value "
         "(verified: the other two always read 'Not Applicable').", n_rows, n_rows)
 
+    no_footnote = (long["score"].isna() & long["score_text"].isna() & long["footnote"].isna()).sum()
     log("Convert 'Not Available' / 'Not Applicable' text to NULL and parse numbers",
         "CMS stores numbers as text and marks missing values with words. These are mapped to real NULLs "
         "and everything else is parsed as a number.",
         f"{sentinel_total:,} cells became NULL ({sentinel_total / n_rows:.0%} of scores); "
         f"{sum(unexpected_total.values()):,} non-numeric text scores kept in `score_text`",
         "The two sentinels mean different things ('not reported' vs 'does not apply') and we merge them. "
-        "Acceptable because the footnote code is kept next to every NULL and explains the reason more "
-        "precisely than the sentinel did. Unexpected tokens found: "
+        f"CMS supplies no score-specific footnote for {no_footnote:,} missing scores. "
+        "We retain each available code and leave the remaining reasons unknown. Unexpected tokens found: "
         + (json.dumps(unexpected_total) if unexpected_total else "none") + ".", n_rows, n_rows)
 
     dup = int(long.duplicated(["facility_id", "measure_id"]).sum())

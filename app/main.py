@@ -29,8 +29,8 @@ STATIC = Path(__file__).parent / "static"
 app = FastAPI(
     title="Hospital Quality Explorer API",
     version="1.0.0",
-    description="Cleaned CMS Care Compare hospital data and four analyses "
-                "(clustering, prediction, group comparison, sensitivity). "
+    description="Cleaned CMS Care Compare hospital data and five analyses "
+                "(clustering, prediction, group comparison, sensitivity, ownership). "
                 "All responses are JSON unless `format=csv` is requested.",
 )
 
@@ -73,7 +73,7 @@ def run_cached(name: str, fn: Callable[..., dict], **params) -> dict:
 
 
 def split_csv(value: Optional[str]) -> Optional[list[str]]:
-    return [v.strip() for v in value.split(",") if v.strip()] if value else None
+    return [v.strip() for v in value.split(",") if v.strip()] if value is not None else None
 
 
 def query_db(sql: str, args: tuple = ()) -> list[dict]:
@@ -142,8 +142,8 @@ def hospitals(
         where.append("overall_rating >= ?")
         args.append(min_rating)
     if q:
-        where.append("name LIKE ?")
-        args.append(f"%{q}%")
+        where.append("instr(lower(name), lower(?)) > 0")
+        args.append(q)
     if in_scope:
         where.append("in_scope = 1")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
@@ -186,7 +186,7 @@ def correlations(method: Literal["spearman", "pearson"] = "spearman"):
 
 
 # ----------------------------------------------------------------- analyses
-FEATURES_DOC = "Comma-separated measure columns (see /api/schema). Default: 9 measures spanning outcomes, ED flow and patient experience."
+FEATURES_DOC = "Choose at least two distinct measure columns, separated by commas. Omit for the nine defaults in /api/schema."
 
 
 @app.get("/api/analysis/clusters", tags=["analysis"], summary="1. K-means hospital profiles (user-chosen k)")

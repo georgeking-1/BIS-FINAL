@@ -48,7 +48,7 @@ GET https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/{da
 ```
 
 The response contains the current CSV `downloadURL`. The script downloads that file in
-64 KB chunks with up to four retries (exponential backoff on HTTP 429/5xx), and writes
+64 KiB chunks with up to four attempts to establish the request (exponential backoff on HTTP 429/5xx), and writes
 `data/raw/manifest.json` with the URL, CMS release date, retrieval time, byte size, row
 count and SHA-256 of each file.
 
@@ -61,9 +61,11 @@ query endpoint. For 836,000 rows that would be hundreds of sequential requests, 
 and more exposed to rate limits than one file download, and it would return exactly the
 same data.
 
-**Reproducing it.** `python -m pipeline.acquire` (add `--force` to re-download). A later
-run will fetch a newer release; the manifest checksum tells you whether your files match
-the ones analysed here.
+**Reproducing it.** `python -m pipeline.acquire` reuses files whose size and SHA-256
+match the manifest. Each file is staged in the destination directory and replaced only
+after the write completes. Rerun the command after an interrupted transfer. Use
+`--force` to refresh all files. CMS may have published a newer release, so compare
+the new checksums with the committed manifest.
 
 **What did not work.** The first version sent a descriptive `User-Agent` header. CMS's
 edge firewall returned HTTP 403 for it, while the `requests` default was accepted. The
@@ -136,7 +138,7 @@ so the counts below are measured, not estimated.
 | # | Step | Effect | What it costs | Why acceptable |
 |---|---|---|---|---|
 | 1 | Stack four measure files into one tidy table | 836,280 rows, one schema | Assumes each HCAHPS row holds exactly one meaningful value among three columns | Verified: the other two always read "Not Applicable" |
-| 2 | Sentinels → NULL, parse numbers | 293,939 cells (35%) become NULL; 3,811 text scores (ED volume bands) kept separately | Merges "Not Available" (not reported) with "Not Applicable" (does not apply) | The footnote code kept beside each NULL is more precise than the sentinel |
+| 2 | Sentinels → NULL, parse numbers | 293,939 cells (35%) become NULL; 3,811 text scores (ED volume bands) kept separately | Merges "Not Available" (not reported) with "Not Applicable" (does not apply) | Retain available score footnotes. The cleaning log counts missing scores without a code, including HCAHPS linear scores. Their reasons remain unknown. |
 | 3 | Duplicate check on hospital × measure | 0 found | None now | Guards the pivot against a future release that breaks the assumption |
 | 4 | Normalise "compared to national" labels | 47,676 labels, 8 spellings → 4 | Loses "national rate" vs "expected" wording | The measure id already determines which benchmark applies |
 | 5 | Dates to ISO 8601 | 1.67 M cells | None | — |
@@ -295,7 +297,9 @@ adding controls one step at a time (`/api/analysis/ownership`):
 
 Step 4 exists so that the change from step 4 to step 5 isolates the effect of adding income;
 comparing step 3 with step 5 would mix the income control with the change of sample. Standard
-errors are clustered by state, because hospitals in one state share markets and regulation.
+errors for these five regressions are clustered by state, because hospitals in one state
+share markets and regulation. The separate income-quintile interaction model uses HC1
+heteroskedasticity-robust standard errors, which assume independence across hospitals.
 The user chooses which for-profit group to compare (investor-owned, physician-owned, or both),
 the measure shown by income group, and the confidence level.
 
@@ -331,9 +335,11 @@ better on 3. Within each of the five income groups the readmission gap stays pos
 - *Income explains little.* The low-income share predicts readmissions on its own (rank
   correlation 0.24) but removes only 12% of the ownership gap, because for-profits do not, on
   average, have poorer patients.
-- *Size adjustment can increase a gap.* The unadjusted readmission penalty gap (+0.08) nearly
-  doubles once critical access status is controlled for, because critical access hospitals
-  (mostly non-profit) are not penalised at all.
+- *Size adjustment increases the estimated penalty gap.* The raw gap is +0.085 percentage
+  points across 2,425 hospitals. Among the 2,394 with discharge counts, the gap is +0.092
+  before adjustment, +0.142 after adjusting for log discharges and +0.146 after also
+  controlling for ED volume. All hospitals with penalty data are general acute-care
+  hospitals, so the model drops the constant critical-access indicator.
 - *Physician-owned hospitals tell the opposite story.* Unadjusted, they have 0.71 points lower
   readmission than non-profits. 81% of them are in the wealthiest income group (median
   low-income share 4.9%), 47% have no emergency department and 77% have no star rating. Adding

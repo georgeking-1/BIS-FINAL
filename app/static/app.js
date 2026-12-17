@@ -198,7 +198,11 @@ loaders.data = async () => {
 };
 
 /* ================================================================== 3. CLUSTERS */
-const clusterParams = () => ({ features: [...document.querySelectorAll("#c-features input:checked")].map((i) => i.value).join(","), missing: $("c-missing").value });
+function clusterParams() {
+  const selected = [...document.querySelectorAll("#c-features input:checked")];
+  if (selected.length < 2) throw new Error("Select at least two clustering features.");
+  return { features: selected.map((input) => input.value).join(","), missing: $("c-missing").value };
+}
 async function runClusters() {
   await withStatus("c-status", "c-go", "Clustering", async () => {
     const r = await api("/api/analysis/clusters", { k: $("c-k").value, seed: $("c-seed").value, ...clusterParams() }, "clusters");
@@ -403,7 +407,7 @@ async function runOwnership() {
       annotations: gs.length ? [] : [{ text: "Too few for-profit hospitals with income data to split by income.", showarrow: false, xref: "paper", yref: "paper", x: 0.5, y: 0.5 }],
     });
 
-    const cell = (s) => (s ? `${signed(s.gap)}${s.p_value < 0.05 ? "" : ' <span title="interval includes zero">(ns)</span>'}` : "–");
+    const cell = (s) => (s ? `${signed(s.gap)}${s.excludes_zero ? "" : ' <span title="interval includes zero">(ns)</span>'}` : "–");
     table("o-table", [
       { label: "Measure", html: (x) => `${esc(x.label)}${x.better_direction ? ` <span class="hint">(${x.better_direction} is better)</span>` : ""}` },
       ...r.specs.map((s, i) => ({ label: `${i + 1}. ${s.label}`, num: 1, html: (x) => cell(x.specs[s.key]) })),
@@ -412,7 +416,7 @@ async function runOwnership() {
     const v = r.validation;
     $("o-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Steps</dt><dd>${esc(v.ladder)}</dd><dt>Income measure</dt><dd>${esc(v.income_proxy)}</dd><dt>Cross-check</dt><dd>${esc(v.cross_check)}</dd></dl><p class="hint">Gaps are ${esc(fpName.toLowerCase())} minus non-profit, in each measure's own units. (ns) = the ${pct}% interval includes zero.</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
 
-    const clear = (sign) => r.results.filter((x) => x.specs.income && x.specs.income.p_value < 0.05 && Math.sign(x.specs.income.worse_sd) === sign).length;
+    const clear = (sign) => r.results.filter((x) => x.specs.income?.excludes_zero && Math.sign(x.specs.income.worse_sd) === sign).length;
     return `After full adjustment, ${fpName.toLowerCase()} hospitals are clearly worse on ${clear(1)} of ${r.results.length} measures and clearly better on ${clear(-1)}.`;
   });
 }
@@ -422,5 +426,8 @@ $("o-comp").addEventListener("change", runOwnership);
 $("o-conf").addEventListener("change", runOwnership);
 
 /* ------------------------------------------------------------------ boot */
-loadSchema().then(() => showTab((location.hash || "#pipeline").slice(1) in loaders ? location.hash.slice(1) : "pipeline"))
+loadSchema().then(() => {
+  const tab = location.hash.slice(1);
+  showTab(Object.hasOwn(loaders, tab) ? tab : "pipeline");
+})
   .catch((e) => (document.querySelector("main").innerHTML = `<p class="status err">Could not reach the API: ${esc(e.message)}. Start it with <code>uvicorn app.main:app</code>.</p>`));

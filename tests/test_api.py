@@ -58,6 +58,14 @@ def test_pagination_and_filter():
     assert p["returned"] == 5 and all(r["state"] == "MA" for r in p["data"]) and p["next_offset"] == 5
 
 
+def test_name_search_uses_literal_substrings():
+    with open(RAW / "general.csv", encoding="utf-8-sig") as fh:
+        names = [row["Facility Name"].lower() for row in csv.DictReader(fh)]
+    for query in ("HoSpItAl", "%", "_"):
+        result = get("/api/hospitals", q=query, in_scope=False, limit=1)
+        assert result["total"] == sum(query.lower() in name for name in names)
+
+
 def test_csv_format():
     r = client.get("/api/hospitals", params={"format": "csv", "limit": 3, "columns": "facility_id,state"})
     assert r.headers["content-type"].startswith("text/csv") and r.text.splitlines()[0] == "facility_id,state"
@@ -74,6 +82,15 @@ def test_clusters_partition_all_used_hospitals():
 def test_clusters_deterministic_for_fixed_seed():
     a, b = get("/api/analysis/clusters", k=3, seed=1), get("/api/analysis/clusters", k=3, seed=1)
     assert [c["n"] for c in a["clusters"]] == [c["n"] for c in b["clusters"]]
+
+
+@pytest.mark.parametrize("endpoint", ["clusters", "clusters/validation"])
+@pytest.mark.parametrize("features", ["", " , ", "ed_minutes", "ed_minutes,ed_minutes",
+                                      "ed_minutes,px_recommend,ed_minutes"])
+def test_invalid_cluster_feature_lists(endpoint, features):
+    response = client.get(f"/api/analysis/{endpoint}", params={"features": features, "missing": "median"})
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_parameter"
 
 
 def test_predict_beats_baseline_and_excludes_leaky_features():
@@ -137,6 +154,19 @@ def test_ownership_income_quintiles_cover_income_sample():
     assert [g["peer_group"] for g in groups] == [1, 2, 3, 4, 5]
     readm = next(x for x in r["results"] if x["measure"] == "readm_hosp_wide")
     assert sum(g["n_for_profit"] + g["n_non_profit"] for g in groups) == readm["specs"]["income"]["n"]
+
+
+@pytest.mark.parametrize("confidence", [0.80, 0.99])
+def test_ownership_uses_selected_confidence(confidence):
+    result = get("/api/analysis/ownership", confidence=confidence)
+    for row in result["results"]:
+        for spec in row["specs"].values():
+            if spec:
+                assert spec["excludes_zero"] == (spec["ci_low"] > 0 or spec["ci_high"] < 0)
+        before = row["specs"]["state_income_sample"]
+        after = row["specs"]["income"]
+        should_report = bool(before and after and before["excludes_zero"])
+        assert (row["share_of_gap_explained_by_income"] is not None) == should_report
 
 
 @pytest.mark.parametrize("params", [{"comparison": "nonsense"}, {"measure": "name"}, {"confidence": 0.2}])

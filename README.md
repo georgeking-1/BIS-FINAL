@@ -10,7 +10,7 @@ from CMS Care Compare: acquisition → cleaning → storage → analysis → API
 | Interactive dashboard | `http://127.0.0.1:8000/` after starting the server ([screenshots](docs/screenshots)) |
 | Programmatic API | `http://127.0.0.1:8000/api/...`, reference in [docs/API.md](docs/API.md), interactive docs at `/docs` |
 | Design document | [docs/DESIGN.md](docs/DESIGN.md) |
-| Tests | [tests/test_api.py](tests/test_api.py) |
+| Tests | [tests/](tests/) |
 
 ## The questions
 
@@ -123,10 +123,9 @@ Invalid parameters return HTTP 422 with a message naming the parameter. Full ref
 python -m pytest -q
 ```
 
-24 tests: hospital and star-rating counts checked against the raw files, invariants of
-each analysis (cluster sizes add up, the model beats the baseline, leaky features are
-excluded, wider confidence gives wider intervals), and API error behaviour including an
-SQL-injection attempt. They need the database built first.
+The tests check download integrity, hospital and star-rating counts, analysis results,
+confidence levels, literal name searches and API input validation. Build the database
+before running the API tests.
 
 ## Repository layout
 

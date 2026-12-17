@@ -13,19 +13,21 @@ current ``downloadURL`` from it:
 
     GET https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/{id}
 
-Run:  python -m pipeline.acquire            (skips files already present)
+Run:  python -m pipeline.acquire            (skips files matching the manifest)
       python -m pipeline.acquire --force    (re-download everything)
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import io
+import json
 import time
 import zipfile
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import requests
 
@@ -76,13 +78,36 @@ def get_with_retry(url: str, *, stream: bool = False, tries: int = 4) -> request
     raise RuntimeError(f"Failed to fetch {url}: {last}")
 
 
+def matches_manifest(path: Path, entry: dict) -> bool:
+    if not path.is_file() or path.stat().st_size != entry.get("bytes"):
+        return False
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest() == entry.get("sha256")
+
+
+def write_atomic(path: Path, chunks: Iterable[bytes]) -> str:
+    """Publish only completed writes, even when a streaming request fails."""
+    sha = hashlib.sha256()
+    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
+    staged = Path(tmp.name)
+    try:
+        with tmp:
+            for chunk in chunks:
+                tmp.write(chunk)
+                sha.update(chunk)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+    return sha.hexdigest()
+
+
 def acquire(force: bool = False) -> dict:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {}
 
     for key, dataset_id in DATASETS.items():
         dest = RAW_DIR / f"{key}.csv"
-        if dest.exists() and key in manifest and not force:
+        if not force and matches_manifest(dest, manifest.get(key, {})):
             print(f"[skip] {key}: already downloaded ({manifest[key]['rows']} rows)")
             continue
 
@@ -90,11 +115,8 @@ def acquire(force: bool = False) -> dict:
         url = meta["distribution"][0]["downloadURL"]
         print(f"[get ] {key}: {url}")
 
-        sha = hashlib.sha256()
-        with get_with_retry(url, stream=True) as r, open(dest, "wb") as fh:
-            for chunk in r.iter_content(chunk_size=1 << 16):
-                fh.write(chunk)
-                sha.update(chunk)
+        with get_with_retry(url, stream=True) as r:
+            checksum = write_atomic(dest, r.iter_content(chunk_size=1 << 16))
 
         with open(dest, "rb") as fh:
             rows = sum(1 for _ in fh) - 1  # minus header
@@ -109,9 +131,9 @@ def acquire(force: bool = False) -> dict:
             "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "bytes": dest.stat().st_size,
             "rows": rows,
-            "sha256": sha.hexdigest(),
+            "sha256": checksum,
         }
-        MANIFEST.write_text(json.dumps(manifest, indent=2))
+        write_atomic(MANIFEST, [json.dumps(manifest, indent=2).encode()])
 
     acquire_hrrp(manifest, force)
     return manifest
@@ -120,7 +142,7 @@ def acquire(force: bool = False) -> dict:
 def acquire_hrrp(manifest: dict, force: bool = False) -> None:
     """Download the HRRP supplemental zip and keep its main worksheet, unchanged, as hrrp.tsv."""
     dest = RAW_DIR / f"{HRRP['key']}.tsv"
-    if dest.exists() and HRRP["key"] in manifest and not force:
+    if not force and matches_manifest(dest, manifest.get(HRRP["key"], {})):
         print(f"[skip] {HRRP['key']}: already downloaded ({manifest[HRRP['key']]['rows']} rows)")
         return
     print(f"[get ] {HRRP['key']}: {HRRP['zip_url']}")
@@ -129,7 +151,7 @@ def acquire_hrrp(manifest: dict, force: bool = False) -> None:
         name = next(n for n in z.namelist() if n.endswith(HRRP["member"]) and "Case Info" not in n)
         data = z.read(name)
         member_date = "%04d-%02d-%02d" % z.getinfo(name).date_time[:3]
-    dest.write_bytes(data)
+    checksum = write_atomic(dest, [data])
     manifest[HRRP["key"]] = {
         "dataset_id": "HRRP-FY2027-supplemental",
         "title": HRRP["title"],
@@ -140,9 +162,9 @@ def acquire_hrrp(manifest: dict, force: bool = False) -> None:
         "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "bytes": len(data),
         "rows": data.count(b"\n") - 2,  # minus title line and header line
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": checksum,
     }
-    MANIFEST.write_text(json.dumps(manifest, indent=2))
+    write_atomic(MANIFEST, [json.dumps(manifest, indent=2).encode()])
 
 
 if __name__ == "__main__":

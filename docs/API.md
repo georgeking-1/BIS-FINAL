@@ -116,7 +116,7 @@ Example response (real output, lists and long strings shortened):
 | `hospital_type` | string | – | exact CMS type |
 | `ownership` | string | – | `Non-profit`, `For-profit`, `Government (state/local)`, `Federal`, `Tribal` |
 | `min_rating` | int 1–5 | – | minimum star rating |
-| `q` | string | – | substring of the hospital name |
+| `q` | string | – | case-insensitive literal substring of the hospital name, including any `%` or `_` characters |
 | `in_scope` | bool | `true` | only hospital types used in analyses |
 | `columns` | string | all | comma-separated column names |
 | `sort`, `order` | string, `asc`/`desc` | `facility_id`, `asc` | sort column and direction |
@@ -152,7 +152,7 @@ while offset is not None:
 Response: `hospital` (one row object) and `measures[]`, each with `measure_id`,
 `measure_name`, `source`, `score` (number or null), `score_text` (for categorical
 scores), `denominator`, `compared_to_national`, `footnote` (CMS code explaining a
-missing value), `start_date`, `end_date` (ISO dates). 404 if the id is unknown.
+missing value when supplied, otherwise null), `start_date`, `end_date` (ISO dates). 404 if the id is unknown.
 
 ```bash
 curl "http://127.0.0.1:8000/api/hospitals/010001"
@@ -383,7 +383,7 @@ K-means on z-scored measures, with a 2-D PCA projection for plotting.
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `k` | int 2–10 | 3 | number of clusters |
-| `features` | string | 9 default measures | comma-separated measure columns, at least 2 |
+| `features` | string | 9 default measures | at least two distinct comma-separated measure columns. Empty lists and duplicates return 422 on both clustering endpoints |
 | `missing` | `complete`/`median` | `complete` | drop hospitals missing a feature, or fill with the median |
 | `seed` | int 0–9999 | 0 | k-means random seed |
 | `min_discharges` | int ≥ 0 | 0 | exclude smaller hospitals |
@@ -734,6 +734,9 @@ Example response (real output, lists and long strings shortened):
 
 Gap between a for-profit group and non-profit hospitals on 14 measures, under five nested
 adjustment steps, plus the gap for one measure within each patient-income group.
+The five steps use state-clustered standard errors. The income-group interaction
+model uses HC1 heteroskedasticity-robust standard errors. Each step reports
+`excludes_zero` using the requested confidence interval before rounding.
 
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
@@ -748,7 +751,7 @@ Response fields:
 | `comparison_label` | string | readable name of the for-profit group |
 | `specs[]` | array | the five steps: `key` (`raw`, `structure`, `state`, `state_income_sample`, `income`), `label`, `controls` (model formula terms), `income_sample_only` |
 | `profiles.for_profit`, `profiles.non_profit` | object | `n`, `median_discharges`, `critical_access_share`, `no_emergency_dept_share`, `no_star_rating_share`, `region_share`, `median_dual_pct`, `dual_pct_known`, `income_quintile_share`, `top_states` |
-| `results[]` | array | one per measure: `measure`, `label`, `unit`, `better_direction`, `sd`, `mean_for_profit`, `mean_non_profit`, `specs`, `share_of_gap_explained_by_income` (null unless step 4 shows a clear gap) |
+| `results[]` | array | one per measure: `measure`, `label`, `unit`, `better_direction`, `sd`, `mean_for_profit`, `mean_non_profit`, `specs`, `share_of_gap_explained_by_income` (requires both income-sample models and a step 4 interval excluding zero at the selected confidence level) |
 | `results[].specs.<key>` | object or null | `gap` (for-profit minus non-profit, measure units), `ci_low`, `ci_high`, `p_value`, `n`, `n_for_profit`, `worse_sd` (gap in SDs, positive = for-profit worse), `worse_sd_low`, `worse_sd_high`; null if either group has fewer than 10 hospitals |
 | `by_income_quintile.groups[]` | array | `peer_group` (1 = wealthiest patients … 5 = poorest), `gap`, `ci_low`, `ci_high`, `n_for_profit`, `n_non_profit`, `reliable` (at least 10 for-profit hospitals), `dual_pct_min`, `dual_pct_max` |
 

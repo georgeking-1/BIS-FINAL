@@ -194,8 +194,8 @@ def correlations(df: pd.DataFrame, method: str = "spearman") -> dict:
 # ------------------------------------------------------------------ 1. clustering
 def _cluster_matrix(df, features, missing, min_discharges):
     _check_measures(features)
-    if len(features) < 2:
-        raise AnalysisError("Choose at least two features to cluster on.")
+    if len(features) < 2 or len(set(features)) != len(features):
+        raise AnalysisError("Choose at least two features without duplicates.")
     s = _scope(df, min_discharges)
     used = _handle_missing(s, features, missing)
     if len(used) < 50:
@@ -208,7 +208,8 @@ def clusters(df: pd.DataFrame, k: int = 4, features: list[str] | None = None, mi
              seed: int = 0, min_discharges: int = 0) -> dict:
     """k-means on z-scored measures. Star rating is deliberately NOT a feature, so
     its distribution across clusters is an independent check on the clusters."""
-    features = features or DEFAULT_CLUSTER_FEATURES
+    if features is None:
+        features = DEFAULT_CLUSTER_FEATURES
     if not 2 <= k <= 10:
         raise AnalysisError("k must be between 2 and 10.")
     s, used, z = _cluster_matrix(df, features, missing, min_discharges)
@@ -277,7 +278,8 @@ def cluster_validation(df: pd.DataFrame, k_min: int = 2, k_max: int = 8, feature
                        missing: str = "complete", n_seeds: int = 6, min_discharges: int = 0) -> dict:
     """For each k: silhouette, inertia, and agreement (adjusted Rand index) between
     runs started from different random seeds. Stable k -> ARI near 1."""
-    features = features or DEFAULT_CLUSTER_FEATURES
+    if features is None:
+        features = DEFAULT_CLUSTER_FEATURES
     if not (2 <= k_min <= k_max <= 10):
         raise AnalysisError("Require 2 <= k_min <= k_max <= 10.")
     if not 2 <= n_seeds <= 12:
@@ -599,6 +601,7 @@ def _fp_gap(data: pd.DataFrame, measure: str, rhs: str, alpha: float) -> dict | 
         cov_type="cluster", cov_kwds={"groups": pd.factorize(x["state"])[0]})
     lo, hi = r.conf_int(alpha=alpha).loc["fp"]
     return {"gap": r.params["fp"], "ci_low": lo, "ci_high": hi, "p_value": r.pvalues["fp"],
+            "excludes_zero": bool(lo > 0 or hi < 0),
             "n": int(r.nobs), "n_for_profit": int(x["fp"].sum())}
 
 
@@ -637,7 +640,7 @@ def ownership(df: pd.DataFrame, comparison: str = "proprietary", measure: str = 
         # Only meaningful when there is a clear gap to explain (otherwise the ratio of two
         # near-zero numbers can be anything).
         row["share_of_gap_explained_by_income"] = (
-            1 - b["gap"] / a["gap"]) if a and b and a["p_value"] < 0.05 else None
+            1 - b["gap"] / a["gap"]) if a and b and a["excludes_zero"] else None
         results.append(row)
 
     # Gap for the chosen measure within each income quintile (interaction model).
@@ -680,7 +683,8 @@ def ownership(df: pd.DataFrame, comparison: str = "proprietary", measure: str = 
         "results": results,
         "by_income_quintile": {"measure": measure, "label": d.loc[measure, "description"], "groups": by_income},
         "validation": {
-            "method": "OLS of each measure on a for-profit indicator plus controls; standard errors clustered by state.",
+            "method": "The five OLS adjustment steps use standard errors clustered by state. "
+                      "The income-quintile interaction model uses HC1 heteroskedasticity-robust standard errors.",
             "ladder": "Each step adds controls. Step 4 repeats step 3 on hospitals with income data, so the change "
                       "from step 4 to step 5 is the effect of adding income alone.",
             "income_proxy": "dual_pct: share of Medicare stays by patients also on full Medicaid (CMS HRRP FY 2027 "
