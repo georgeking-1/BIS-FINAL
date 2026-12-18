@@ -110,3 +110,54 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; font-size: .88rem; } .kv dt { color: var(--text2); } .kv dd { margin: 0; }
 ul.plain { margin: .3rem 0 0; padding-left: 1.1rem; font-size: .88rem; color: var(--text2); }
 footer { max-width: 1280px; margin: 0 auto; padding: 0 1.25rem 2rem; font-size: .8rem; color: var(--muted); }
+
+/* Analysis details use native tables and buttons for keyboard and touch access. */
+.controls label, .controls select { min-width: 0; max-width: 100%; }
+.insight { background: var(--bg); border-left: 3px solid var(--accent); border-radius: 4px; padding: .7rem 1rem; margin: .9rem 0 0; font-size: .9rem; }
+#tab-sensitivity { --heat-neg: #a73321; --heat-mid: #f0efec; --heat-pos: #124d91; }
+.heat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin: 1.25rem 0 .9rem; }
+.heat-grid table { border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
+.heat-grid caption { font-weight: 650; font-size: .9rem; text-align: left; }
+.heat-grid th, .heat-grid td { padding: 0; position: static; vertical-align: middle; border: none; font-size: .79rem; }
+.heat-grid th:first-child { width: 37%; }
+.heat-grid thead th { padding: .4rem 0; }
+.heat-grid thead th:not(:first-child), .heat-grid td { text-align: center; }
+.heat-grid button { display: block; font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; width: 100%; padding: .85rem 0; cursor: pointer; border: none; color: #111; border-radius: 5px; background: color-mix(in srgb, var(--ink) var(--weight), var(--heat-mid)); }
+.heat-grid .deep { color: white; }
+.heat-grid .default { box-shadow: inset 0 0 0 2px currentColor; }
+.heat-grid button:is(:hover,:focus-visible,[aria-pressed=true]) { text-decoration: underline 2px; text-underline-offset: 4px; }
+.heat-grid button:focus-visible { outline: 3px solid var(--accent); }
+.heat-key { display: flex; justify-content: space-between; max-width: 300px; margin: auto; padding-top: .7rem; background: linear-gradient(to right, var(--heat-neg), var(--heat-mid), var(--heat-pos)) top center / 100% 7px no-repeat; font-size: .76rem; color: var(--text2); }
+#sens-more summary { color: var(--accent); font-weight: 600; padding: .5rem 0; }
+.wide-chart { max-height: none; }
+#chart-sens { min-width: 850px; }
+.step-row { display: grid; grid-template-columns: 17rem 5rem 1fr 12rem; gap: 1rem; align-items: center; color: var(--text2); font-variant-numeric: tabular-nums; font-size: .85rem; padding: 0 .7rem; border-bottom: 1px solid var(--grid); }
+.step-est, .step-count { text-align: right; }
+.step-est strong { color: var(--text); margin-right: .4rem; }
+.paired { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.step-track { height: 3rem; position: relative; color: var(--s1); }
+.paired .step-track { color: var(--accent); }
+.step-track::before { content: ""; position: absolute; left: var(--zero); height: 100%; border-left: 1px dashed var(--text2); }
+.step-track i, .step-track b { position: absolute; top: 50%; transform: translateY(-50%); }
+.step-track i { height: 12px; border-inline: 2px solid; background: linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat; }
+.step-track b { height: 13px; width: 13px; border: 1px solid var(--surface); background: currentColor; border-radius: 50%; transform: translate(-50%, -50%); }
+@media (max-width: 1100px) {
+  .heat-grid { grid-template-columns: 1fr; gap: 1rem; }
+  .step-row { grid-template-columns: 14rem 5rem 1fr 11rem; gap: .5rem; }
+}
+@media (max-width: 850px) {
+  .step-row { grid-template-columns: 1fr auto; gap: .3rem; padding: .6rem; }
+  .step-track { grid-column: 1 / -1; height: 1.5rem; }
+  .step-est { grid-column: 1 / -1; text-align: center; }
+  .kv { grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; }
+  .kv dt { font-weight: bold; }
+}
+@media (max-width: 600px) {
+  main { padding-inline: .65rem; }
+  .card { padding: .8rem; }
+  .top { flex-wrap: wrap; }
+  .heat-grid th, .heat-grid td { font-size: .75rem; }
+  .heat-grid th:first-child { width: 33%; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(min(100%, 149px), 1fr)); }
+  .tile .n { font-size: 1.2rem; }
+}

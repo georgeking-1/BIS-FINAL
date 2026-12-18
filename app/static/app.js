@@ -11,6 +11,8 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const int = (v) => (v === null || v === undefined) ? "–" : Number(v).toLocaleString("en-US");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const gapUnit = unit => ({ "%": "percentage points", "% of DRG payments": "percentage points of DRG payments",
+  "0-100": "score points", "1-5 stars": "stars", ratio: "ratio units" }[unit] || unit || "units");
 const SYMBOLS = ["circle", "square", "diamond", "triangle-up", "cross", "x", "triangle-down", "star"];
 const series = () => [1, 2, 3, 4, 5, 6, 7, 8].map((i) => css(`--s${i}`));
 
@@ -357,8 +359,8 @@ async function runPredict() {
     const r = await api("/api/analysis/predict", { target: $("p-target").value, model: $("p-model").value, alpha: alpha(), folds: $("p-folds").value, missing: $("p-missing").value, include_structure: $("p-struct").checked }, "predict");
     const m = r.metrics, gain = 1 - m.mae_cv / m.baseline_mae_cv;
     tiles("p-tiles", [
-      { n: fmt(m.r2_cv), l: "cross-validated R²", d: `baseline ${fmt(m.baseline_r2_cv)} · ${fmt(m.r2_cv * 100, 0)}% of variance explained` },
-      { n: fmt(m.mae_cv), l: "typical error (MAE)", d: `baseline ${fmt(m.baseline_mae_cv)} → ${fmt(gain * 100, 0)}% better` },
+      { n: fmt(m.r2_cv), l: "cross-validated R²", d: `baseline ${fmt(m.baseline_r2_cv)}` },
+      { n: fmt(m.mae_cv), l: "typical error (MAE)", d: `baseline ${fmt(m.baseline_mae_cv)} → ${fmt(Math.abs(gain) * 100, 0)}% ${gain >= 0 ? "lower" : "higher"}` },
       { n: `${fmt(Math.min(...m.fold_r2))}–${fmt(Math.max(...m.fold_r2))}`, l: "R² range across folds", d: `SD ${fmt(m.fold_r2_sd, 3)}` },
       { n: int(r.n_used), l: "hospitals used", d: `${r.n_features} features` },
     ]);
@@ -367,6 +369,18 @@ async function runPredict() {
       { type: "scatter", mode: "lines", x: [lo, hi], y: [lo, hi], line: { color: css("--muted"), dash: "dash", width: 1.5 }, hoverinfo: "skip", name: "Perfect prediction" },
       { type: "scatter", mode: "markers", x: a, y: r.points.map((p) => p.predicted), text: r.points.map((p) => `${p.name}, ${p.state}`), name: "Hospital", marker: { color: css("--s1"), size: 5, opacity: 0.35 }, hovertemplate: "%{text}<br>actual %{x:.1f} · predicted %{y:.1f}<extra></extra>" },
     ], { xaxis: { title: { text: "Actual: " + short(r.target_label) } }, yaxis: { title: { text: "Predicted (out-of-fold)" } }, margin: { l: 55, r: 10, t: 30, b: 45 } });
+    const unit = SCHEMA.columns.find(c => c.column === r.params.target)?.unit;
+    $("resid-title").textContent = "Residuals vs predicted values — " + short(r.target_label);
+    draw("chart-resid", [{
+      type: "scatter", mode: "markers", x: r.points.map(p => p.predicted), y: r.points.map(p => p.residual),
+      customdata: r.points.map(p => [p.name, p.state, p.actual]),
+      marker: { color: css("--s1"), size: 5, opacity: 0.38 },
+      hovertemplate: "%{customdata[0]}, %{customdata[1]}<br>Actual %{customdata[2]:.2f} · predicted %{x:.2f}<br>Residual %{y:+.2f}<extra></extra>",
+    }], {
+      showlegend: false, xaxis: { title: { text: "Predicted (" + unit + ")" } },
+      yaxis: { title: { text: "Actual − predicted (" + gapUnit(unit) + ")" }, rangemode: "tozero", zeroline: false },
+      shapes: [{ type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: css("--text"), width: 1.5, dash: "dash" } }],
+    });
     const imp = r.importance.slice(0, 14).reverse(), c = { measure: css("--s1"), structure: css("--s2") };
     draw("chart-imp", ["measure", "structure"].map((g) => ({ type: "bar", orientation: "h", name: g === "measure" ? "Quality measure" : "Hospital characteristic",
       y: imp.map((i) => short(i.label)), x: imp.map((i) => (i.group === g ? i.value : null)), marker: { color: c[g] }, hovertemplate: "%{y}<br>%{x:.3f}<extra></extra>" })),
@@ -374,7 +388,9 @@ async function runPredict() {
     $("p-imp-hint").textContent = r.params.model === "ridge" ? "Ridge coefficients on standardised features. Bars right of zero raise the prediction, left lower it. This is association, not cause." : "Random-forest importance: how much each feature reduces error. It has no sign and is spread across correlated features.";
     const v = r.validation;
     $("p-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Baseline</dt><dd>${esc(v.baseline)}</dd><dt>Left out to avoid leakage</dt><dd>${r.excluded_for_leakage.map((x) => `<code>${x}</code>`).join(" ")}</dd><dt>Other guards</dt><dd>${v.leakage_guards.map(esc).join("; ")}</dd><dt>Errors vs size</dt><dd>Spearman ${fmt(v.residual_vs_size_spearman)} between absolute error and discharges (positive = larger hospitals are predicted less well; CMS shrinks small hospitals toward the national mean, which makes them look average and easy to predict)</dd></dl><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
-    return `The model explains ${fmt(m.r2_cv * 100, 0)}% of the variation between hospitals in “${r.target_label}”; ${fmt((1 - m.r2_cv) * 100, 0)}% is not predictable from these inputs.`;
+    return m.r2_cv >= 0
+      ? `This model explained ${fmt(m.r2_cv * 100, 0)}% of the variation in “${r.target_label}” across held-out hospitals.`
+      : "Cross-validated R² was negative. Predicting the overall mean would have yielded smaller squared errors.";
   });
 }
 loaders.predict = runPredict;
@@ -398,7 +414,7 @@ async function runCompare() {
     $("g-test").innerHTML = `<p class="hint">Kruskal–Wallis p = ${t.p_value < 0.0001 ? "&lt; 0.0001" : fmt(t.p_value, 4)}; effect size ε² = ${fmt(e, 3)} (<b>${size}</b>). ${r.skipped_small_groups.length ? `Skipped ${r.skipped_small_groups.length} group(s) with fewer than ${r.params.min_group_n} hospitals: ${r.skipped_small_groups.map((s) => esc(s.group)).join(", ")}.` : ""}</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
     table("g-table", [{ label: "Group", key: "group" }, { label: "Hospitals", num: 1, get: (x) => int(x.n) }, { label: "Mean", num: 1, get: (x) => fmt(x.mean) },
       { label: `${pct}% CI`, num: 1, get: (x) => `${fmt(x.ci_low)} – ${fmt(x.ci_high)}` }, { label: "Median", num: 1, get: (x) => fmt(x.median) }, { label: "Middle 50%", num: 1, get: (x) => `${fmt(x.p25, 1)} – ${fmt(x.p75, 1)}` }], g);
-    return `Gap between highest and lowest group mean: ${fmt(g[g.length - 1].mean - g[0].mean)} ${r.unit || ""}. Effect size is ${size}.`;
+    return `The highest and lowest group means differ by ${fmt(g[g.length - 1].mean - g[0].mean)} ${gapUnit(r.unit)}. Effect size is ${size}.`;
   });
 }
 loaders.compare = runCompare;
@@ -406,31 +422,77 @@ loaders.compare = runCompare;
 $("g-conf").addEventListener("change", runCompare);
 
 /* ================================================================== 7. SENSITIVITY */
+// Each heatmap shares the same linear colour scale. Label every cell so small
+// differences and changes of sign remain legible without relying on colour.
+function drawSensitivity(r, names, out) {
+  $("sens-title").textContent = short(r.x_label) + " × " + short(r.y_label);
+  const grid = $("sens-grid");
+  grid.replaceChildren();
+  const thresholds = [0, 300, 1000];
+  for (const [method, title] of Object.entries(names)) {
+    const matrix = document.createElement("table");
+    matrix.innerHTML = `<caption>${esc(title)}</caption><thead><tr><th scope="col">Outliers</th>${thresholds.map(n => `<th scope="col">${n ? "≥" + int(n) : "Any"}</th>`).join("")}</tr></thead>`;
+    const body = matrix.createTBody();
+    for (const [rule, label] of Object.entries(out)) {
+      const row = body.insertRow();
+      row.innerHTML = `<th scope="row">${esc(label)}</th>`;
+      for (const min of thresholds) {
+        const cell = row.insertCell();
+        const sc = r.scenarios.find(x => x.missing === method && x.outliers === rule && x.min_discharges === min);
+        if (!sc || sc.pearson_r == null) { cell.textContent = "–"; continue; }
+        const btn = document.createElement("button");
+        const value = sc.pearson_r;
+        const context = [title, label, min ? `≥${int(min)} discharges` : "Any size"].join(" · ");
+        btn.textContent = fmt(value, 3);
+        btn.style.setProperty("--ink", value < 0 ? "var(--heat-neg)" : "var(--heat-pos)");
+        btn.style.setProperty("--weight", Math.abs(value) * 100 + "%");
+        if (Math.abs(value) >= 0.65) btn.classList.add("deep");
+        btn.setAttribute("aria-label", `${context}, r = ${btn.textContent}${sc.is_default ? ", default" : ""}`);
+        btn.setAttribute("aria-pressed", "false");
+        btn.onclick = () => {
+          grid.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+          btn.setAttribute("aria-pressed", "true");
+          $("sens-detail").innerHTML = `<strong>${esc(context)}</strong><br>${int(sc.n)} hospitals · Pearson r = ${fmt(value, 3)} (95% CI ${fmt(sc.ci_low, 3)} to ${fmt(sc.ci_high, 3)}) · Spearman ρ = ${fmt(sc.spearman_rho, 3)}`;
+        };
+        cell.append(btn);
+        if (sc.is_default) { btn.classList.add("default"); btn.click(); }
+      }
+    }
+    grid.append(matrix);
+  }
+}
+
 async function runSens() {
   await withStatus("s-status", "s-go", "Running 27 scenarios", async () => {
     const r = await api("/api/analysis/sensitivity", { x: $("s-x").value, y: $("s-y").value }, "sensitivity");
     const s = r.summary, names = { pairwise: "Hospitals with both values", full_profile: "Hospitals with all 23 measures", median_impute: "Median imputation" }, col = series();
     const out = { keep: "keep outliers", winsorize: "winsorise 1–99%", drop: "drop beyond 3×IQR" };
+    drawSensitivity(r, names, out);
     const rowLabel = (sc) => `${names[sc.missing].replace("Hospitals with ", "")} · ${out[sc.outliers]} · ≥${sc.min_discharges} disch.`;
     const rows = [...r.scenarios].reverse();
-    draw("chart-sens", Object.keys(names).map((mk, i) => {
+    const intervals = () => draw("chart-sens", Object.keys(names).map((mk, i) => {
       const sub = rows.filter((sc) => sc.missing === mk);
       return { type: "scatter", mode: "markers", name: names[mk], y: sub.map(rowLabel), x: sub.map((sc) => sc.pearson_r), customdata: sub.map((sc) => [sc.ci_low, sc.ci_high, sc.n, sc.spearman_rho]),
         error_x: { type: "data", symmetric: false, array: sub.map((sc) => sc.ci_high - sc.pearson_r), arrayminus: sub.map((sc) => sc.pearson_r - sc.ci_low), color: col[i], thickness: 1.5, width: 3 },
-        marker: { color: col[i], size: sub.map((sc) => (sc.is_default ? 15 : 8)), symbol: sub.map((sc) => (sc.is_default ? "diamond" : SYMBOLS[i])), line: { width: 1, color: css("--surface") } },
+        marker: { color: col[i], size: sub.map((sc) => (sc.is_default ? 15 : 8)), symbol: sub.map((sc) => (sc.is_default ? "star" : SYMBOLS[i])), line: { width: 1, color: css("--surface") } },
         hovertemplate: "%{y}<br>r = %{x:.3f} (95% CI %{customdata[0]:.3f} to %{customdata[1]:.3f})<br>Spearman %{customdata[3]:.3f} · n = %{customdata[2]:,}<extra></extra>" };
     }), { xaxis: { title: { text: `Pearson r between “${short(r.x_label)}” and “${short(r.y_label)}”` }, zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
       yaxis: { type: "category", categoryorder: "array", categoryarray: rows.map(rowLabel), tickfont: { size: 10.5 } }, margin: { l: 10, r: 20, t: 40, b: 50 } });
+    const more = $("sens-more");
+    more.ontoggle = () => { if (more.open) intervals(); };
+    if (more.open) intervals();
     tiles("s-tiles", [
       { n: fmt(r.default.pearson_r), l: "r in the default pipeline", d: `n = ${int(r.default.n)}` },
-      { n: `${fmt(s.r_min)} to ${fmt(s.r_max)}`, l: "range across 27 scenarios", d: `spread ${fmt(s.r_range)}` },
+      { n: `${fmt(s.r_min)} to ${fmt(s.r_max)}`, l: `range across ${s.n_scenarios} scenarios`, d: `spread ${fmt(s.r_range)}` },
       { n: s.sign_consistent ? "Yes" : "No", l: "same direction in every scenario" },
       { n: s.all_cis_exclude_zero ? "Yes" : "No", l: "every interval excludes zero" },
     ]);
     const nice = { missing: "Missing-value handling", outliers: "Outlier handling", min_discharges: "Minimum hospital size" };
     $("s-choice").innerHTML = `<p class="hint">Average r at each level of a choice, holding the others at all their values. The choice whose levels differ most is the one the finding is most sensitive to: <b>${nice[s.most_influential_choice]}</b>.</p><dl class="kv">` +
       Object.entries(s.mean_r_by_choice).map(([k, v]) => `<dt>${nice[k]}</dt><dd>${Object.entries(v).map(([lv, val]) => `${esc(names[lv] || out[lv] || "≥" + lv + " discharges")}: <b>${fmt(val, 3)}</b>`).join(" · ")}</dd>`).join("") + `</dl><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
-    return s.sign_consistent && s.all_cis_exclude_zero ? "Robust: the direction and significance of this association do not depend on the cleaning choices tested." : "Fragile: this association changes direction or loses significance depending on how the data are cleaned. Do not report it as a finding.";
+    if (!s.sign_consistent) return "The direction of the association depends on the cleaning choices.";
+    const direction = s.r_min > 0 ? "positive" : "negative";
+    return `The correlation stays ${direction} across all ${s.n_scenarios} scenarios. ${s.all_cis_exclude_zero ? "Every 95% interval excludes zero." : "At least one 95% interval includes zero."}`;
   });
 }
 loaders.sensitivity = runSens;
@@ -438,6 +500,43 @@ $("s-go").addEventListener("click", runSens);
 
 /* ================================================================== 6. OWNERSHIP */
 $("o-conf").addEventListener("input", () => ($("o-conf-val").textContent = $("o-conf").value + "%"));
+// Keep the numerical values beside the intervals, including on narrow screens.
+// Zero and every CI endpoint share one horizontal scale in the original units.
+function drawAdjustment(r, measure, pct) {
+  const steps = r.specs.map(s => ({ ...s, estimate: measure.specs[s.key] }));
+  const estimates = steps.map(s => s.estimate).filter(Boolean);
+  const unit = gapUnit(measure.unit);
+  $("o-focus-title").textContent = measure.label + " — five adjustment steps";
+  $("o-focus-hint").textContent = `${r.comparison_label} minus non-profit, in ${unit}. Each dot shows the estimated gap and each line its ${pct}% confidence interval. The vertical line marks zero.`;
+  const low = Math.min(0, ...estimates.map(s => s.ci_low));
+  const high = Math.max(0, ...estimates.map(s => s.ci_high));
+  const pos = x => 3 + 94 * (x - low) / (high - low || 1);
+  const sign = v => (v > 0 ? "+" : "") + fmt(v, measure.unit === "ratio" ? 3 : 2);
+  const rows = steps.map(({ label, estimate: s, income_sample_only }, i) => {
+    const name = `<span>${i + 1}. ${esc(label)}</span>`;
+    if (!s) return `<div class="step-row">${name}<span>Insufficient data</span></div>`;
+    return `<div class="step-row${income_sample_only ? " paired" : ""}">
+      ${name}<span class="step-count">n = ${int(s.n)}</span>
+      <span aria-hidden="true" class="step-track"><i style="left:${pos(s.ci_low)}%;width:${pos(s.ci_high) - pos(s.ci_low)}%"></i><b style="left:${pos(s.gap)}%"></b></span>
+      <span class="step-est"><strong>${sign(s.gap)}</strong> [${sign(s.ci_low)}, ${sign(s.ci_high)}]</span>
+    </div>`;
+  });
+  const stepsEl = $("o-steps");
+  stepsEl.style.setProperty("--zero", pos(0) + "%");
+  stepsEl.innerHTML = rows.join("");
+  const before = measure.specs.state_income_sample, after = measure.specs.income;
+  const share = measure.share_of_gap_explained_by_income;
+  let change = "Too few hospitals with income data for a comparison of steps 4 and 5.";
+  if (before && after && before.n === after.n) {
+    change = `Steps 4 and 5 use the same ${int(after.n)} hospitals. Adding the share of Medicare patients also enrolled in Medicaid changes the gap from ${sign(before.gap)} to ${sign(after.gap)} ${unit}.`;
+    if (share != null && share <= 1 && Math.abs(share) >= 0.005) {
+      change += ` The estimated gap is ${fmt(Math.abs(share) * 100, 0)}% ${share > 0 ? "smaller" : "larger"}.`;
+    }
+    change += " This adjustment uses a proxy for income and cannot establish causation.";
+  }
+  $("o-change").textContent = change;
+}
+
 async function runOwnership() {
   await withStatus("o-status", "o-go", "Fitting 70 adjusted models (a few seconds the first time)", async () => {
     const r = await api("/api/analysis/ownership", { comparison: $("o-comp").value, measure: $("o-measure").value || "readm_hosp_wide", confidence: $("o-conf").value / 100 }, "ownership");
@@ -449,13 +548,14 @@ async function runOwnership() {
     const byM = Object.fromEntries(r.results.map((x) => [x.measure, x])), readm = byM.readm_hosp_wide, pen = byM.hrrp_penalty_pct;
     const g = (x, k) => (x.specs[k] ? x.specs[k].gap : null);
     const signed = (v, d = 2) => (v === null ? "–" : (v > 0 ? "+" : "") + fmt(v, d));
+    drawAdjustment(r, byM[r.params.measure], pct);
     const sh = readm.share_of_gap_explained_by_income;
     tiles("o-tiles", [
       { n: `${int(r.profiles.for_profit.n)} / ${int(r.profiles.non_profit.n)}`, l: `${fpName} / non-profit hospitals` },
-      { n: signed(g(readm, "raw")) + " pts", l: "readmission gap, unadjusted", d: `${fmt(readm.mean_for_profit, 1)}% vs ${fmt(readm.mean_non_profit, 1)}%` },
-      { n: signed(g(readm, "income")) + " pts", l: "readmission gap, fully adjusted", d: "size, ED volume, state, low-income share" },
-      { n: sh === null ? "–" : fmt(sh * 100, 0) + "%", l: "of the readmission gap explained by patient income", d: sh === null ? "no clear gap to explain" : "change from step 4 to step 5" },
-      { n: signed(g(pen, "state")) + " pts", l: "CMS readmission penalty gap", d: "CMS already compares within income groups" },
+      { n: signed(g(readm, "raw")) + " pp", l: "readmission gap, unadjusted", d: `${fmt(readm.mean_for_profit, 1)}% vs ${fmt(readm.mean_non_profit, 1)}%` },
+      { n: signed(g(readm, "income")) + " pp", l: "readmission gap, fully adjusted", d: "pp = percentage points" },
+      { n: sh === null ? "–" : fmt(sh * 100, 0) + "%", l: "reduction in the readmission gap after income adjustment", d: sh === null ? "no clear gap to explain" : "change from step 4 to step 5" },
+      { n: signed(g(pen, "state")) + " pp", l: "CMS readmission penalty gap", d: "CMS already compares within income groups" },
     ]);
 
     const P = r.profiles, prow = (label, f) => ({ label, fp: f(P.for_profit), np: f(P.non_profit) });
@@ -480,7 +580,7 @@ async function runOwnership() {
       const pts = rows.map((x, j) => ({ x, j, s: x.specs[k] })).filter((p) => p.s);
       return {
         type: "scatter", mode: "markers", name, x: pts.map((p) => p.s.worse_sd), y: pts.map((p) => p.j + offs[i]),
-        customdata: pts.map((p) => [p.x.label, p.s.gap, p.s.ci_low, p.s.ci_high, p.s.n, p.x.unit || ""]),
+        customdata: pts.map((p) => [p.x.label, p.s.gap, p.s.ci_low, p.s.ci_high, p.s.n, gapUnit(p.x.unit)]),
         error_x: { type: "data", symmetric: false, array: pts.map((p) => p.s.worse_sd_high - p.s.worse_sd), arrayminus: pts.map((p) => p.s.worse_sd - p.s.worse_sd_low), color: col[i], thickness: 1.5, width: 3 },
         marker: { color: col[i], symbol: sym, size: 9, line: { width: 1, color: css("--surface") } },
         hovertemplate: `%{customdata[0]}<br>${name}<br>gap %{customdata[1]:+.2f} %{customdata[5]} (${pct}% CI %{customdata[2]:+.2f} to %{customdata[3]:+.2f})<br>%{x:+.2f} SD · n = %{customdata[4]:,}<extra></extra>`,
@@ -502,7 +602,7 @@ async function runOwnership() {
       marker: { color: gs.map((q) => (q.reliable ? col[0] : css("--surface"))), size: 12, line: { color: col[0], width: 2 } },
       hovertemplate: `%{x}<br>gap %{y:+.2f} (${pct}% CI %{customdata[0]:+.2f} to %{customdata[1]:+.2f})<br>%{customdata[2]} for-profit · %{customdata[3]} non-profit<extra></extra>`,
     }] : [], {
-      yaxis: { title: { text: `${fpName} minus non-profit${m.unit ? " (" + m.unit + ")" : ""}` }, rangemode: "tozero", zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
+      yaxis: { title: { text: `${fpName} minus non-profit${m.unit ? " (" + gapUnit(m.unit) + ")" : ""}` }, rangemode: "tozero", zeroline: true, zerolinewidth: 2, zerolinecolor: css("--text2") },
       xaxis: { title: { text: "← wealthier patients · income group (CMS peer group) · poorer patients →" } }, showlegend: false, margin: { l: 60, r: 15, t: 15, b: 75 },
       annotations: gs.length ? [] : [{ text: "Too few for-profit hospitals with income data to split by income.", showarrow: false, xref: "paper", yref: "paper", x: 0.5, y: 0.5 }],
     });
@@ -511,10 +611,10 @@ async function runOwnership() {
     table("o-table", [
       { label: "Measure", html: (x) => `${esc(x.label)}${x.better_direction ? ` <span class="hint">(${x.better_direction} is better)</span>` : ""}` },
       ...r.specs.map((s, i) => ({ label: `${i + 1}. ${s.label}`, num: 1, html: (x) => cell(x.specs[s.key]) })),
-      { label: "Explained by income", num: 1, get: (x) => (x.share_of_gap_explained_by_income === null ? "–" : fmt(x.share_of_gap_explained_by_income * 100, 0) + "%") },
+      { label: "Reduction, steps 4–5", num: 1, get: (x) => (x.share_of_gap_explained_by_income === null ? "–" : fmt(x.share_of_gap_explained_by_income * 100, 0) + "%") },
     ], r.results);
     const v = r.validation;
-    $("o-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Steps</dt><dd>${esc(v.ladder)}</dd><dt>Income measure</dt><dd>${esc(v.income_proxy)}</dd><dt>Cross-check</dt><dd>${esc(v.cross_check)}</dd></dl><p class="hint">Gaps are ${esc(fpName.toLowerCase())} minus non-profit, in each measure's own units. (ns) = the ${pct}% interval includes zero.</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
+    $("o-valid").innerHTML = `<dl class="kv"><dt>Method</dt><dd>${esc(v.method)}</dd><dt>Steps</dt><dd>${esc(v.ladder)}</dd><dt>Income measure</dt><dd>${esc(v.income_proxy)}</dd><dt>Cross-check</dt><dd>${esc(v.cross_check)}</dd></dl><p class="hint">Gaps are ${esc(fpName.toLowerCase())} minus non-profit, in each measure's own units. Rate gaps use percentage points. A negative reduction means the gap widened. (ns) = the ${pct}% interval includes zero.</p><ul class="plain">${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul><br>`;
 
     const clear = (sign) => r.results.filter((x) => x.specs.income?.excludes_zero && Math.sign(x.specs.income.worse_sd) === sign).length;
     return `After full adjustment, ${fpName.toLowerCase()} hospitals are clearly worse on ${clear(1)} of ${r.results.length} measures and clearly better on ${clear(-1)}.`;

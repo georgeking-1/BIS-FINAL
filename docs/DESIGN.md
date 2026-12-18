@@ -211,17 +211,22 @@ cross-validation (user-set folds) against a predict-the-mean baseline.
 
 | Target | CV R² | Forest R² | Reading |
 |---|---|---|---|
-| Hospital-wide readmission | 0.29 | 0.28 | 71% of variation is not explained by other measures or hospital type |
+| Hospital-wide readmission | 0.29 | 0.28 | ridge explained 29% of the variation across held-out hospitals |
 | Hospital-wide mortality | 0.42 | 0.43 | size and Territory status matter most |
 | "Would recommend" score | 0.29 | 0.35 | for-profit ownership and readmissions lower it |
 | ED minutes | 0.59 | 0.63 | mostly hospital size and region |
 
-**Surprises.** The random forest does not beat ridge on readmissions, so the relationship
-is roughly linear and weak, not complex and hidden. ED time is the most predictable
-measure and the reason is structural (big hospitals are slower), not a matter of quality.
+**Surprises.** The random forest scored slightly below ridge on readmissions. These
+results give little reason to prefer the more complex model here. They cannot establish
+that the underlying relationship is linear. ED time had the highest R² of these four
+targets. Size and region contribute to that prediction.
 
 **Validation and leakage.**
-- Every plotted prediction is out-of-fold.
+- Every plotted prediction is out-of-fold. The API also returns each hospital’s actual
+  value minus its displayed prediction. A point at +2 for readmissions means the
+  model underpredicted by two percentage points. A few large positive errors stand out
+  near predicted rates of 15–16%. Sparse observations at the high end make it hard to
+  judge how consistently the model performs there.
 - Measures from the target's own family are removed from the features. Heart-failure
   readmissions are a component of hospital-wide readmissions; leaving them in would
   inflate R² without telling us anything.
@@ -301,7 +306,14 @@ errors for these five regressions are clustered by state, because hospitals in o
 share markets and regulation. The separate income-quintile interaction model uses HC1
 heteroskedasticity-robust standard errors, which assume independence across hospitals.
 The user chooses which for-profit group to compare (investor-owned, physician-owned, or both),
-the measure shown by income group, and the confidence level.
+the measure for the five-step chart and income groups, and the confidence level.
+
+For readmissions, the state-adjusted gap is +0.408 percentage points across 3,266
+hospitals. Restricting the sample to 2,394 with income data moves it to +0.460.
+Adding the share of patients eligible for both Medicare and Medicaid on that same
+sample gives +0.405. The relative reduction of about 12% uses steps 4 and 5.
+Rounding steps 3 and 5 to two decimals gives +0.41 for both and obscures this change.
+The intervals describe individual estimates. They do not test the change between steps.
 
 **Who the groups are.** Investor-owned hospitals are 58% in the South (non-profits 29%), only 9%
 critical access (29%), and smaller (median 1,366 vs 1,750 discharges). They do not serve poorer
@@ -310,7 +322,7 @@ over-represented in both the wealthiest (28% vs 17%) and the poorest (21% vs 19%
 
 **Results, investor-owned vs non-profit** (gap = for-profit minus non-profit):
 
-| Measure | 1. Raw | 3. + size, type, ED, state | 5. + income | Explained by income |
+| Measure | 1. Raw | 3. + size, type, ED, state | 5. + income | Reduction from step 4 to 5 |
 |---|---|---|---|---|
 | Readmission rate (pts) | +0.51 | +0.41 | +0.41 | 12% |
 | Heart failure readmission (pts) | +0.41 | +0.37 | +0.31 | 17% |
@@ -332,9 +344,9 @@ better on 3. Within each of the five income groups the readmission gap stays pos
 **Surprises.**
 - *Location explains about half of the mortality gap and almost none of the patient-experience
   gap.* Adding state moves mortality from +0.26 to +0.14 but leaves "would recommend" unchanged.
-- *Income explains little.* The low-income share predicts readmissions on its own (rank
-  correlation 0.24) but removes only 12% of the ownership gap, because for-profits do not, on
-  average, have poorer patients.
+- *Income adjustment changes the estimate modestly.* Low-income share correlates with
+  readmissions (rank correlation 0.24). Adding it reduces the estimated ownership gap
+  by 12% in this sample. The proxy misses patients outside Medicare.
 - *Size adjustment increases the estimated penalty gap.* The raw gap is +0.085 percentage
   points across 2,425 hospitals. Among the 2,394 with discharge counts, the gap is +0.092
   before adjustment, +0.142 after adjusting for log discharges and +0.146 after also
@@ -395,12 +407,14 @@ conclusion generated from the result.
 | Clusters | PCA scatter coloured **and** shaped by cluster, beside a centroid heatmap | The scatter alone shows separation but not meaning; the heatmap alone shows meaning but not overlap | The two axes keep only 57% of the variance; the caption says so |
 | Cluster validation | Two stacked small charts sharing the k axis | One chart with two y-axes invites comparing unrelated scales | — |
 | Prediction | Predicted-vs-actual scatter with the perfect-prediction diagonal; headline tiles put the baseline next to the model | An R² number alone hides how the model fails: here it visibly compresses predictions toward the mean | Overplotting in the centre (reduced with transparency) |
+| Residuals | Signed out-of-fold errors against predicted values with a dashed zero line | A histogram hides where underprediction and overprediction occur along the prediction range | Overlapping points and sparse tails can disguise changes in spread. This is a visual diagnostic. |
 | Importance | Horizontal bars, coloured by "quality measure" vs "hospital characteristic" | A coefficient table is harder to scan | Correlated features share importance |
 | Group comparison | Dot with confidence-interval bar, and a dashed overall-mean line | **Bar chart:** bars must start at zero, and 16.07 vs 16.47 would look identical. **Box plot:** shows spread of hospitals, not uncertainty of the mean, which is the question asked | The axis is zoomed, which can exaggerate small gaps; the caption warns, and the effect size is stated in words |
 | Ownership: who they are | Side-by-side profile table (size, critical access, region, income) before any gap is shown | Jumping straight to the gaps invites a causal reading; showing how different the groups are first explains why adjustment is needed | — |
+| Ownership: selected measure | Five dots with confidence intervals, hospital counts and values in the original units. Shading pairs steps 4 and 5. | A before-and-after chart skips the sample restriction. Here readers can see how much the estimate moves when the sample shrinks. | Even on the same sample, changes in the adjusted gap cannot establish causation. |
 | Ownership: gaps | Forest plot, one row per measure, three markers (raw, state-adjusted, income-adjusted) in standard-deviation units, signed so right = for-profit worse | **Grouped bar chart:** bars for 14 measures × 3 steps in different units cannot share an axis; standardising and signing by "worse" puts all on one scale and makes "does it cross zero" the visual question | SD units hide the real size; the table below gives every gap in the measure's own units |
 | Ownership: by income | Dot with interval for each of the five CMS income groups; hollow dots where fewer than 10 for-profits | A single interaction coefficient hides whether the gap is consistent; five dots show it directly | The groups are quintiles of all programme hospitals, not equal-sized for each ownership type |
-| Sensitivity | Forest plot: 27 rows, zero line, default marked with a diamond | A table of 27 correlations hides the pattern; the zero line makes "does it change sign" visible at a glance | — |
+| Sensitivity | Three labelled 3 × 3 heatmaps with the same −1 to +1 scale. Each panel uses a different missing-data rule. | A long interval plot repeats labels and makes it harder to isolate one cleaning choice. Reading down changes the outlier rule and reading across raises the discharge threshold. | Colour hides fine differences. Each button prints r and reveals n, the 95% interval and Spearman ρ. Expand the interval plot to check uncertainty across scenarios. A star marks the default there. |
 
 **Parameters change interpretation, and the interface shows that.** Raising k splits
 clusters but the stability chart shows when the split stops being reproducible. Raising
@@ -519,7 +533,7 @@ whole pipeline, not only final plots.
 ![Pipeline tab](screenshots/pipeline.png)
 
 **Data tab.** Headline tiles, star-rating distribution, missingness by measure, state
-map, correlation heatmap and the paginated record browser. Demonstrates the descriptive
+map with state and national reporting counts, correlation heatmap and the paginated record browser. Demonstrates the descriptive
 orientation and the data endpoint in use.
 
 ![Data tab](screenshots/data.png)
@@ -530,22 +544,22 @@ silhouette and stability charts. Demonstrates a user-controlled parameter and it
 ![Clusters tab](screenshots/clusters.png)
 
 **Predict tab.** Model against baseline, out-of-fold predicted-vs-actual scatter, feature
-importance, and the list of features excluded to prevent leakage.
+importance and signed residuals. Points above the dashed zero line show underprediction.
 
 ![Predict tab](screenshots/predict.png)
 
 **Compare tab.** Group means with bootstrap intervals, the overall-mean reference line, and
-the effect size stated in words.
+a readmission gap of 0.40 percentage points between the highest and lowest group means.
 
 ![Compare tab](screenshots/compare.png)
 
-**Ownership tab.** Profile of the two groups, the gap on 14 measures before and after
-adjustment for size, state and patient income, and the readmission gap within each income group.
-Demonstrates an analysis that adds a second data source and a user-chosen comparison.
+**Ownership tab.** The highlighted steps compare the same 2,394 hospitals before and
+after income adjustment. The plots below compare 14 outcomes and show the selected
+outcome within each income group.
 
 ![Ownership tab](screenshots/ownership.png)
 
-**Sensitivity tab.** One correlation under 27 cleaning scenarios, with the default pipeline
-marked and a verdict on robustness.
+**Sensitivity tab.** All 27 cells show a negative correlation between recommendation
+and readmission. The outlined cell shows the default and the panel below gives its interval.
 
 ![Sensitivity tab](screenshots/sensitivity.png)

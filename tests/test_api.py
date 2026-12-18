@@ -122,6 +122,17 @@ def test_predict_beats_baseline_and_excludes_leaky_features():
     assert not used & {"readm_hf", "readm_pn", "readm_copd", "overall_rating"}
 
 
+def test_prediction_residuals_match_displayed_values_and_mae():
+    r = get("/api/analysis/predict", target="readm_hosp_wide")
+    points = r["points"]
+    assert len(points) == r["n_used"]
+    for point in points:
+        assert point["residual"] == pytest.approx(point["actual"] - point["predicted"], abs=1e-6)
+    # Predictions are rounded to three decimals for display. Metrics use full precision.
+    mae = sum(abs(p["residual"]) for p in points) / len(points)
+    assert mae == pytest.approx(r["metrics"]["mae_cv"], abs=0.000501)
+
+
 def test_compare_group_sizes_and_weighted_mean():
     r = get("/api/analysis/compare", measure="ed_minutes", group_by="region", n_boot=200)
     assert sum(g["n"] for g in r["groups"]) == r["n_used"]

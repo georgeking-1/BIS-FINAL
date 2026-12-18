@@ -545,7 +545,10 @@ Response fields: `n_used`, `n_features`, `excluded_for_leakage[]`; `metrics` wit
 `r2_cv`, `mae_cv`, `rmse_cv`, `baseline_r2_cv`, `baseline_mae_cv`, `fold_r2[]`,
 `fold_r2_sd`, `target_sd`; `importance_kind` and `importance[]` (`feature`, `label`,
 `group`, `value`), top 20; `points[]` with `facility_id`, `name`, `state`, `actual`,
-`predicted` (out-of-fold); `validation` (method, baseline, leakage guards).
+`predicted` (out-of-fold number rounded to three decimals) and `residual` (number,
+`actual - predicted`). Positive residuals indicate underprediction. For rates given as
+percentages, the residual is in percentage points. Metrics use unrounded predictions.
+`validation` describes the method, baseline and leakage guards.
 
 The first random-forest request for a given parameter set takes about 10 seconds;
 repeats are served from cache.
@@ -599,7 +602,8 @@ Example response (real output, lists and long strings shortened):
    "name": "Southeast Health Medical Center",
    "state": "AL",
    "actual": 16.3,
-   "predicted": 16.458
+   "predicted": 16.458,
+   "residual": -0.158
   },
   "... 4307 more"
  ],
@@ -745,7 +749,7 @@ model uses HC1 heteroskedasticity-robust standard errors. Each step reports
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `comparison` | `proprietary`/`physician`/`all_for_profit` | `proprietary` | which for-profit hospitals to compare with non-profits |
-| `measure` | string | `readm_hosp_wide` | measure for the by-income breakdown; one of the 14 in `results` |
+| `measure` | string | `readm_hosp_wide` | measure for the by-income breakdown and dashboard five-step chart, one of the 14 in `results` |
 | `confidence` | float 0.5–0.999 | 0.95 | level of all confidence intervals |
 
 Response fields:

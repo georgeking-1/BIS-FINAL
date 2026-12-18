@@ -404,7 +404,8 @@ def predict(df: pd.DataFrame, target: str = "readm_hosp_wide", model: str = "rid
             "target_sd": float(np.std(y)),
         },
         "importance_kind": imp_kind, "importance": importance[:20],
-        "points": [{"facility_id": f, "name": n, "state": st, "actual": a, "predicted": p}
+        "points": [{"facility_id": f, "name": n, "state": st, "actual": a, "predicted": p,
+                    "residual": a - p}
                    for f, n, st, a, p in zip(s["facility_id"], s["name"], s["state"], y, np.round(oof, 3))],
         "validation": {
             "method": f"{folds}-fold cross-validation, shuffled, seed {seed}. Every plotted prediction is out-of-fold: "

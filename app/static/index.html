@@ -187,6 +187,11 @@
       <div id="chart-imp" class="chart lg"></div>
     </div>
   </div>
+  <div class="card">
+    <h2 id="resid-title">Residuals vs predicted values</h2>
+    <p class="hint">Each dot is a held-out hospital. Above zero the model predicted too low, below zero it predicted too high. A widening band means errors vary more at higher predictions.</p>
+    <div id="chart-resid" class="chart sm"></div>
+  </div>
   <div class="card"><h2>Validation and leakage guards</h2><div id="p-valid"></div><div class="apicall" data-for="predict"></div></div>
 </section>
 
@@ -228,7 +233,7 @@
         <option value="proprietary">Investor-owned (proprietary)</option>
         <option value="physician">Physician-owned</option>
         <option value="all_for_profit">All for-profit</option></select></label>
-      <label>Measure for the income breakdown <select id="o-measure"></select></label>
+      <label>Measure for adjustments and income groups <select id="o-measure"></select></label>
       <label>Confidence level <span class="val" id="o-conf-val">95%</span>
         <input type="range" id="o-conf" min="80" max="99" value="95"></label>
       <button class="btn" id="o-go">Compare ownership</button>
@@ -242,8 +247,14 @@
     <div class="scroll"><table id="o-profile"></table></div>
   </div>
   <div class="card">
+    <h2 id="o-focus-title">How the gap changes with adjustment</h2>
+    <p class="hint" id="o-focus-hint"></p>
+    <div id="o-steps"></div>
+    <p class="insight" id="o-change"></p>
+  </div>
+  <div class="card">
     <h2>Gap on each measure, before and after adjustment</h2>
-    <p class="hint">Right of the zero line = the for-profit group does <b>worse</b>; left = better. Units are standard deviations so that different measures share one scale. Bars are confidence intervals. If the three markers for a measure stay on the same side of zero, the gap is not explained by size, location or patient income.</p>
+    <p class="hint">Right of the zero line = the for-profit group does <b>worse</b>; left = better. Units are standard deviations so that different measures share one scale. Bars are confidence intervals. The last marker uses only hospitals with income data. Compare steps 4 and 5 above to hold the sample fixed.</p>
     <div id="chart-own" class="chart xxl"></div>
   </div>
   <div class="card">
@@ -272,9 +283,16 @@
   <div class="status" id="s-status"></div>
   <div class="tiles" id="s-tiles"></div>
   <div class="card">
-    <h2>Correlation under each scenario</h2>
-    <p class="hint">Each row is one combination of choices: how missing values are handled · how outliers are handled · minimum hospital size. Dot = Pearson r, bar = 95% interval. If dots sit on both sides of the zero line, the finding depends on our choices. The diamond is the default pipeline.</p>
-    <div id="chart-sens" class="chart xxl"></div>
+    <h2 id="sens-title">Correlation under each scenario</h2>
+    <p class="hint">Each cell shows Pearson’s r. Read across to raise the minimum number of discharges and down to change the outlier rule. The outlined cell marks the default. Select a cell to inspect its sample and interval.</p>
+    <div class="heat-grid" id="sens-grid"></div>
+    <div class="heat-key"><span>−1</span><span>0</span><span>+1</span></div>
+    <p class="insight" aria-live="polite" id="sens-detail"></p>
+    <details id="sens-more">
+      <summary>Compare all 95% confidence intervals</summary>
+      <p class="hint">Dots show Pearson’s r. Lines show the 95% intervals. The star marks the default. The axis zooms to the range of estimates and intervals.</p>
+      <div class="scroll wide-chart"><div id="chart-sens" class="chart xxl"></div></div>
+    </details>
   </div>
   <div class="card"><h2>Which choice matters most</h2><div id="s-choice"></div><div class="apicall" data-for="sensitivity"></div></div>
 </section>
