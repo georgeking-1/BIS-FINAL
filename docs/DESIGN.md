@@ -1,565 +1,371 @@
 # Hospital Quality Explorer — Design Document
 
-Author: George King · Data release: CMS Care Compare, October 2026 · Retrieved 16 November 2026
+**George King · BIS 634 · December 2026**
 
-This document explains each significant choice in the pipeline, what it cost, and where
-the system would fail. Numbers quoted here come from the running system and can be
-reproduced with the API calls shown.
+How much do US hospitals differ in quality, and which conclusions survive a change in how the data are cleaned? I built the [Hospital Quality Explorer](../README.md) and its [programmatic API](API.md) around those questions. The unit of analysis is a hospital. The project uses public, institution-level measures from the Centers for Medicare & Medicaid Services (CMS).
+
+**Main finding.** Hospitals with higher patient recommendation scores tended to have lower 30-day readmission rates. That association stayed negative across 27 cleaning scenarios. The association between emergency department (ED) time and recommendation changed direction. The dashboard lets a reader investigate why the second claim is less dependable.
+
+**Data version.** All analytical results below use the files retrieved on **17 December 2026**. The repository’s original November manifest identifies an earlier version of one file. Section 2 records the difference and explains how to check a rebuild. [Dashboard screenshots](#13-screenshots) appear at the end.
 
 ## 1. Dataset
 
-**What it is.** Five hospital-level tables from the Centers for Medicare & Medicaid
-Services (CMS) Provider Data Catalog, the data behind the public "Care Compare" website:
+The registry identifies the hospitals. Four measure files describe outcomes, care delivery and patient experience. Two supporting sources help interpret missing scores and examine differences in the patients hospitals serve.
 
-| File | CMS id | Rows | Shape | Content |
-|---|---|---|---|---|
-| Hospital General Information | `xubh-q36u` | 5,435 | one row per hospital | name, location, type, ownership, overall star rating |
-| Unplanned Hospital Visits | `632h-zaca` | 67,018 | hospital × measure | readmission rates |
-| Complications and Deaths | `ynj2-r877` | 95,740 | hospital × measure | mortality and patient-safety indicators |
-| Patient Survey (HCAHPS) | `dgck-syfz` | 512,209 | hospital × question × answer | patient-experience scores |
-| Timely and Effective Care | `yv7e-xc69` | 161,313 | hospital × measure | ED waiting times, sepsis care, staff vaccination |
+| CMS source | Identifier | Records | Role |
+|---|---|---:|---|
+| Hospital General Information | `xubh-q36u` | 5,435 | Hospital ID, location, type, ownership and overall star rating |
+| Unplanned Hospital Visits | `632h-zaca` | 67,018 | Readmissions |
+| Complications and Deaths | `ynj2-r877` | 95,740 | Mortality and patient safety |
+| Hospital Consumer Assessment of Healthcare Providers and Systems (HCAHPS) | `dgck-syfz` | 512,209 | Survey questions, answer percentages, scores and ratings |
+| Timely and Effective Care | `yv7e-xc69` | 161,313 | ED time, sepsis care and staff vaccination |
+| Footnote Crosswalk | `y9us-9xdf` | 32 | Reasons for suppression or missing scores when coded |
+| Hospital Readmissions Reduction Program (HRRP) supplement | FY 2027 | 2,912 hospitals | Dual eligibility, income peer group and readmission payment penalty |
 
-A seventh file adds a patient-income measure: the **FY 2027 Hospital Readmissions
-Reduction Program (HRRP) supplemental file** (2,912 hospitals). It gives each hospital's
-*dual proportion*: the share of its Medicare stays (July 2023 – June 2025) by patients also
-enrolled in full Medicaid, which requires low income. It is used only by the ownership analysis.
+CMS uses hospital measures in public reporting and payment programs. A hospital can score well on one dimension and poorly on another. I wanted to explore those tradeoffs while showing which hospitals contributed to each comparison.
 
-A sixth small file, the Footnote Crosswalk (`y9us-9xdf`, 32 rows), maps CMS footnote
-codes to their meaning and is used to explain why values are missing.
-
-**Why it is interesting.** These are the measures on which US hospitals are publicly
-ranked and, in part, paid. Three questions drive the project: do hospitals fall into
-distinct quality profiles; does good patient experience go with good clinical outcomes;
-and how much of the differences between hospitals is explained by what kind of hospital
-it is (size, owner, region) rather than how well it performs.
-
-**Why it is non-trivial.** Numbers are stored as text with word sentinels ("Not
-Available", "Not Applicable"); 35% of all scores are missing, for at least eight
-different documented reasons; the four measure files have four different layouts;
-category labels are inconsistently capitalised; measures cover different reporting
-periods; and missingness is strongly related to hospital size.
+The four measure files contain **836,280 rows across 176 measure IDs**. They use different layouts, embed missing-value markers in numeric fields and cover different periods. The number of hospitals reporting each measure varies considerably. A single analysis sample would hide that variation.
 
 ## 2. Acquisition
 
-`pipeline/acquire.py` uses the catalog's metadata API:
+[The acquisition script](../pipeline/acquire.py) looks up each of the six catalog IDs using the CMS metadata endpoint.
 
-```
+```text
 GET https://data.cms.gov/provider-data/api/1/metastore/schemas/dataset/items/{dataset_id}
 ```
 
-The response contains the current CSV `downloadURL`. The script downloads that file in
-64 KiB chunks with up to four attempts to establish the request (exponential backoff on HTTP 429/5xx), and writes
-`data/raw/manifest.json` with the URL, CMS release date, retrieval time, byte size, row
-count and SHA-256 of each file.
+It follows the returned `downloadURL` because file locations change with releases. Bulk CSV downloads require fewer requests than fetching hundreds of pages of individual rows. The client streams CSV files in 64 KiB chunks and allows up to four attempts to establish a request, with backoff for temporary failures. It stages each file before replacing the prior copy. An interrupted transfer can be retried without accepting a partial file as complete.
 
-**Why resolve the URL through the API instead of hard-coding it.** The file URL contains
-a hash that changes at every release; the dataset id is permanent. Hard-coded URLs would
-break within three months.
+CMS distributes the [FY 2027 HRRP supplement](https://www.cms.gov/files/zip/fy-2027-hospital-readmissions-reduction-program-supplemental-data-file.zip) separately. The script extracts the tab-separated worksheet from the ZIP. Its July 2023–June 2025 measurement period falls within the July 2022–June 2025 window for hospital-wide readmissions. The first year is missing from the income proxy, so a changing patient population could affect that comparison.
 
-**Why bulk CSV and not the row-level query API.** CMS also offers a paged datastore
-query endpoint. For 836,000 rows that would be hundreds of sequential requests, slower
-and more exposed to rate limits than one file download, and it would return exactly the
-same data.
+### Which release supports these results?
 
-**Reproducing it.** `python -m pipeline.acquire` reuses files whose size and SHA-256
-match the manifest. Each file is staged in the destination directory and replaced only
-after the write completes. Rerun the command after an interrupted transfer. Use
-`--force` to refresh all files. CMS may have published a newer release, so compare
-the new checksums with the committed manifest.
+The [November manifest at the code revision used for this analysis](https://github.com/georgeking-1/BIS-FINAL/blob/55497e8af551690d68a7e2aa502bc67931ece3b0/data/raw/manifest.json) records source URLs, dates, sizes, row counts and SHA-256 checksums. Six of its seven file checksums match the December build. **Complications and Deaths** is the exception.
 
-**What did not work.** The first version sent a descriptive `User-Agent` header. CMS's
-edge firewall returned HTTP 403 for it, while the `requests` default was accepted. The
-script now sends the default.
+| Complications and Deaths | November manifest | December analysis |
+|---|---:|---:|
+| CMS modification date | 20 Oct 2026 | 20 Nov 2026 |
+| CMS release date | 12 Nov 2026 | 7 Dec 2026 |
+| Rows | 95,740 | 95,740 |
+| Bytes | 22,663,173 | 22,645,481 |
 
-**The income file is not in the catalog.** CMS posts the HRRP supplemental file as a zip on
-its yearly inpatient payment-rule pages. `acquire_hrrp()` downloads the zip, keeps the main
-worksheet unchanged as `data/raw/hrrp.tsv`, and records it in the same manifest. Its URL is
-pinned to the FY 2027 release on purpose: a different year would cover a different period.
-The FY 2027 file was chosen because its window (July 2023 – June 2025) sits inside the Care
-Compare readmission window (July 2022 – June 2025).
+The [December CSV](https://data.cms.gov/provider-data/sites/default/files/resources/6af7c44d77436e5a1caac3ce39a83fe9_1795241115/Complications_and_Deaths-Hospital.csv) has the following SHA-256 checksum.
+
+```text
+bef8b0df0727a0760529fd3a0c4d5b32e6f1fe2b1e7953e36b322a33762f35e0
+```
+
+Together, the six matching checksums and the one above identify all seven inputs. Equal row counts did not guarantee identical contents. Without a row-by-row comparison of both files, I cannot attribute individual changes in the results to particular CMS revisions.
+
+### Reproducing and checking a build
+
+1. Follow the [environment setup](../README.md). Save the previous manifest and raw files before refreshing. The acquisition script updates the working manifest.
+2. Run `python -m pipeline.acquire`. Cached files are reused when both byte count and checksum match. Use `--force` only for an intentional refresh. A fresh download can return a newer release.
+3. Compare the seven checksums against the reference above. If any differ, obtain the matching archived input where available or label the run as a new snapshot. A checksum identifies a file but cannot restore a missing copy.
+4. Run `python -m pipeline.clean`, then `python -m pytest -q`. Start or restart the server with `python -m uvicorn app.main:app --port 8000`. Inspect `GET /api/pipeline` to confirm the source records and cleaning counts, then compare the results in section 7 using the same parameters.
+
+The December inputs were rebuilt in a separate directory and all **41 tests passed**. This checks the implementation against that snapshot. Tests cannot guarantee that CMS definitions will stay unchanged.
 
 ## 3. Permissions and ethics
 
-- **Licence.** The data are produced by a US federal agency and published as open data
-  (`accessLevel: public` in the catalog metadata). Works of the US government are in the
-  public domain under 17 U.S.C. § 105. The catalog record does not carry an explicit
-  licence field, which is a weakness of the provider (see §4).
-- **No personal data.** Every row describes a hospital. There are no patient records and
-  no PHI. CMS suppresses any rate based on too few cases (footnote 1) before
-  publication, so small counts cannot be used to re-identify patients.
-- **Named institutions.** Hospitals are named. The dashboard therefore avoids ranking
-  language, shows uncertainty, and states that associations are not causal. A hospital
-  with a poor score here may serve a sicker or poorer population.
+[CMS data-use guidance](https://data.cms.gov/about) permits reuse of US government works and encourages attribution. The project credits CMS as the source of these public reports. CMS does not endorse the analysis. The catalog’s public-access metadata and any source-specific terms should be checked again when adding data.
+
+The files contain hospital-level aggregates. The project collects no individual patient records or protected health information. It retains CMS suppression where a score is unavailable and does not attempt to reconstruct individual records. Since hospitals are named, I report coverage, uncertainty and possible confounders alongside comparisons. An observed difference alone cannot establish that one institution delivered worse care.
 
 ## 4. Provider quality
 
-| Aspect | Assessment |
+| Consideration | Assessment and consequence |
 |---|---|
-| Metadata | Good. DCAT-style JSON per dataset: title, description, issued/modified/released dates, contact, link to a PDF data dictionary. |
-| Licence clarity | Adequate, not ideal. Public access is stated; no machine-readable licence field. Public-domain status follows from federal law, not from the record. |
-| Update cadence | Roughly quarterly. Each file carries its own `modified` date (19–26 October 2026 here), so files in one download can be from slightly different days. |
-| Stability | Dataset ids are stable. File URLs are not. Measures are added and retired between releases (footnote 27 is literally "Retired"), so schema drift is expected. |
-| Reproducibility | Weak on the provider side: the catalog serves only the current release at these URLs; older releases are in separate archive downloads. This project compensates with the manifest and checksums. |
-| Fitness | Measures are risk-adjusted by CMS using models we cannot inspect from this data. We take the published scores as given. |
+| Metadata | Dataset IDs, descriptions, data dictionaries, footnotes and release dates make measures traceable. Some missing scores have no score-specific explanation. |
+| Licensing | CMS publishes reuse guidance separately. Public-access status alone is insufficient to determine terms for a future third-party source. |
+| Update cadence | Care Compare releases are generally quarterly, with individual file updates possible between releases. The HRRP supplement follows a separate annual schedule. |
+| Stability | Catalog IDs are more stable than file URLs. A renamed field or retired measure can break a pivot or change the population represented. |
+| Reproducibility | A catalog request resolves the current release. Exact reproduction depends on retaining or retrieving the matching files and recording the software environment. |
+| Comparability | Some clinical outcomes include CMS risk adjustment. Aggregate files cannot reproduce the underlying patient-level models. Reporting periods and eligibility also differ. |
 
 ## 5. Storage format
 
-One SQLite file, `data/hospitals.sqlite` (82 MB):
+The rebuilt SQLite database occupies **85.9 MB (81.9 MiB)** in a single file, `data/hospitals.sqlite`.
 
-| Table | Rows | Role |
-|---|---|---|
-| `hospitals` | 5,435 × 50 columns | wide, typed analysis table |
-| `measures_long` | 836,280 | every published hospital × measure value |
-| `measures` | 176 | measure id → name and source file |
-| `data_dictionary` | 47 | documents every column of `hospitals` |
-| `footnotes` | 32 | CMS footnote code → meaning |
-| `cleaning_log` | 15 | what each cleaning step did and cost |
-| `source_manifest` | 6 | provenance of each raw file |
+| Table | Rows | Purpose |
+|---|---:|---|
+| `hospitals` | 5,435 | One row per facility, with 50 columns |
+| `measures_long` | 836,280 | Published scores, dates, denominators, text values and footnotes |
+| `measures` | 176 | One name and source for each measure ID |
+| `data_dictionary` | 50 | Column descriptions, types, units and interpretation |
+| `footnotes` | 32 | CMS footnote meanings |
+| `cleaning_log` | 16 | Transformations, counts and tradeoffs |
+| `source_manifest` | 7 | Input versions used for this build |
 
-**Why SQLite.** The data are relational (hospitals, measures, a many-to-many fact table)
-and the API needs filtered, sorted, paginated reads. SQLite gives typed columns, indexes
-and SQL in a single file with no server, and it ships with Python.
+SQLite supports joins, indexed lookups and pagination without a database server. The wide table simplifies modeling. The long table preserves measures that were excluded from the model and lets readers inspect a hospital’s source records. Storing measure names once reduces repeated text at the cost of a join.
 
-**Why not the alternatives.** CSV has no types, which is the exact problem being fixed
-(leading zeros in ids, numbers as text). JSON would need the whole file parsed for every
-filtered request. Parquet would be the better choice for column scans over tens of
-millions of rows, but it has no indexes for single-hospital lookups and adds a
-dependency; at this size it buys nothing. A server database (PostgreSQL) is the scaling
-path in §10 but is unnecessary for one read-only user.
-
-**What did not work.** The first build was 141 MB because the measure name was repeated
-on all 836,280 rows. Moving names into their own `measures` table cut it to 82 MB.
+CSV remains useful for acquisition and export, but it does not enforce types. SQLite also permits flexible typing, so the cleaner parses and validates values before writing. For many releases, partitioned Parquet would make large column scans more efficient. Concurrent updates would favor a server database.
 
 ## 6. Cleaning decisions
 
-The cleaning log is generated by the code as it runs and is served at `/api/pipeline`,
-so the counts below are measured, not estimated.
+[The cleaner](../pipeline/clean.py) records 16 steps in `cleaning_log`. Each row below follows the corresponding step in `GET /api/pipeline`.
 
-| # | Step | Effect | What it costs | Why acceptable |
-|---|---|---|---|---|
-| 1 | Stack four measure files into one tidy table | 836,280 rows, one schema | Assumes each HCAHPS row holds exactly one meaningful value among three columns | Verified: the other two always read "Not Applicable" |
-| 2 | Sentinels → NULL, parse numbers | 293,939 cells (35%) become NULL; 3,811 text scores (ED volume bands) kept separately | Merges "Not Available" (not reported) with "Not Applicable" (does not apply) | Retain available score footnotes. The cleaning log counts missing scores without a code, including HCAHPS linear scores. Their reasons remain unknown. |
-| 3 | Duplicate check on hospital × measure | 0 found | None now | Guards the pivot against a future release that breaks the assumption |
-| 4 | Normalise "compared to national" labels | 47,676 labels, 8 spellings → 4 | Loses "national rate" vs "expected" wording | The measure id already determines which benchmark applies |
-| 5 | Dates to ISO 8601 | 1.67 M cells | None | — |
-| 6 | Read ids as text; type the hospital table | 5,435 hospitals, 0 malformed, 0 duplicates | Title-casing loses original capitals | Parsing ids as integers would turn `010001` into `10001` and break every join for states whose ids start with 0 |
-| 7 | Collapse ownership 12 → 5 groups | all labels mapped | Hides church vs secular non-profits, state vs local government | Raw label kept; several raw groups are too small to compare (Tribal 17, Physician 80) |
-| 8 | Derive census region | 56 state codes mapped | Regions hide state variation | State is still available as a grouping |
-| 9 | Pivot 23 of 176 measures to columns | 648 hospitals have no measure rows | Selection favours measures that large general hospitals report | The other 153 stay queryable in `measures_long` |
-| 10 | Add size and survey context | `discharges` known for 4,308 | `discharges` counts patients eligible for one measure, not beds | It is labelled a proxy everywhere |
-| 10b | Join patient income proxy from the HRRP file | 2,911 of 2,912 file hospitals matched (all general acute care); 1 footer row dropped | Critical access, VA, Maryland and specialty hospitals get NULL because they are outside the programme; Medicare patients only; window one year shorter than Care Compare's | Stored as `dual_pct` (%), with the CMS income quintile and readmission penalty; the ownership analysis says on screen which hospitals the income-adjusted steps cover |
-| 11 | Flag scope, do not delete | 823 out of scope (632 psychiatric, 94 children's, 49 rural emergency, 32 DoD, 11 cancer, 5 long-term) | Conclusions cover general acute and critical-access hospitals only | These types are exempt from the programmes, so their values are structurally absent; imputing them would invent data |
-| 12 | Flag low survey counts | 759 hospitals with < 100 surveys | Noisy scores stay in | Dropping them would bias toward large hospitals; the flag allows filtering |
-| 13 | Range checks; flag extreme values | 0 range violations; 240 hospitals (5.2%) have a value beyond 3 × IQR | Means and regressions are pulled by them | They are mostly real (overloaded EDs, 132 in "left without being seen"); the sensitivity analysis measures the effect |
-| 14 | No imputation in storage | missingness 7%–43% per measure, median 32% | Each analysis must handle missing values | Keeps stored data honest and lets strategies be compared |
+| Step | Decision and observed result | Justification and cost |
+|---|---|---|
+| 1 | Stack four measure files into 836,280 rows. | One schema enables consistent checks. HCAHPS uses the measure ID suffix to select the linear score, star rating or answer percentage. New suffixes need review. |
+| 2 | Convert 292,787 missing scores (35.0%) to NULL. Preserve 3,811 ED volume categories as text. | A zero would distort means. The numeric field loses the distinction between unavailable and inapplicable. Available footnotes help, but 17,666 missing scores lack a score-specific explanation. |
+| 3 | Check hospital ID and measure ID together. No duplicate keys appeared. | A duplicate could inflate counts. The current code keeps the first row. Conflicting duplicates would require review before accepting that choice. |
+| 4 | Normalize 48,888 national-comparison labels into four groups. | Consistent labels simplify filtering. The measure ID supplies context lost when wording is combined. |
+| 5 | Convert 1,672,560 date fields to ISO format. | Dates sort consistently. Different measurement periods still need to be compared explicitly. |
+| 6 | Keep six-character facility IDs as text. No malformed or duplicate registry IDs appeared. | Preserving the leading zero in `010001` protects joins. Standardizing names can alter capitalization. |
+| 7 | Combine 12 ownership labels into five groups. | Larger groups support comparison. Keeping `ownership_raw` lets the ownership analysis separate physician and investor ownership. |
+| 8 | Map 56 state, district and territory codes to regions. | Regions summarize geography but hide variation within regions. The state field remains available. |
+| 9 | Pivot 23 of 176 measures and left-join the registry. All measure rows matched. | Broadly reported measures favor general hospitals. The other 153 remain in long form. A left join keeps 648 hospitals with no measure rows visible. |
+| 10 | Add six context fields, including discharge counts for 4,308 hospitals. | The readmission denominator approximates size. It measures eligible discharges rather than beds or all visits. |
+| 11 | Remove one HRRP footer and match 2,911 of 2,912 hospitals. | Dual eligibility approximates economic disadvantage among Medicare stays. Coverage is limited to participating hospitals. An unmatched value stays NULL. |
+| 12 | Flag 823 out-of-scope hospitals and keep all registry rows. | Specialized facilities often lack comparable measures. Excluding them limits generalization while avoiding fabricated values. |
+| 13 | Flag 759 hospitals with fewer than 100 completed surveys. | Small samples can yield noisy estimates. Deleting them would further favor large facilities. |
+| 14 | Check ranges and flag 235 distinct hospitals (5.1% of 4,612 eligible) with an extreme value. No range violations appeared. | An observation beyond three interquartile ranges outside the quartiles can be genuine. Keep it and test alternatives in section 7.4. One hospital can trigger several flags. |
+| 15 | Leave missing scores unfilled in storage. In-scope missingness ranges from 7% to 43% across the 23 measures, with a median of 32%. | Each analysis can state its own missing-data rule. These percentages use a different denominator from the 35.0% in step 2. |
+| 16 | Write SQLite tables and index hospital IDs, state and measure IDs. | Faster reads require extra storage and a batch rebuild. Restart the service after replacing the database. |
 
-**The most consequential decision is how missing values are handled, because
-missingness is not random.** CMS suppresses rates built on too few cases, so small and
-rural hospitals are missing more. Complete-case clustering on nine features keeps 2,769
-of 4,612 in-scope hospitals and drops 1,843, which are disproportionately critical-access
-hospitals. Any statement from that analysis describes mid-size and large hospitals.
+### Who remains in the analysis?
 
-**With more time:** multiple imputation with size and type as predictors, instead of the
-two crude options offered (complete cases or median); and joining an external bed-count
-file so that size is not itself a measure with missing values.
+The main sample includes general acute-care, critical-access and Veterans Administration (VA) acute-care facilities. The 823 exclusions comprise 632 psychiatric, 94 children’s, 49 rural emergency, 32 Department of Defense, 11 cancer and 5 long-term care hospitals.
+
+The default clustering analysis requires all nine selected features. Here is the effect of that additional rule.
+
+| Hospital type | In scope | Complete on nine features | Retained |
+|---|---:|---:|---:|
+| General acute care | 3,094 | 2,483 | 80.3% |
+| Critical access | 1,386 | 286 | 20.6% |
+| VA acute care | 132 | 0 | 0.0% |
+| **Total** | **4,612** | **2,769** | **60.0%** |
+
+Complete cases avoid making up scores but exclude 1,843 hospitals. The stark differences in retention make it unsafe to assume that the retained hospitals represent all eligible facilities. They do not establish why each score is missing. With more time, I would separate ineligibility from missing reports, compare multiple imputation where values could exist, and obtain a separate measure of hospital size.
 
 ## 7. Analyses
 
-Descriptive summaries (`/api/summary`, `/api/correlations`, the Data tab) orient the
-reader and are not counted below.
+The Data tab uses `/api/summary` and `/api/correlations` to show distributions, reporting coverage and associations. These are descriptive aids. The five analyses below address distinct questions. Unless a different setting is stated, results use the API defaults and each reporting hospital has equal weight.
 
-### 7.1 Clustering — do hospitals fall into distinct profiles?
+### 7.1 Clustering — do hospitals have distinct quality profiles?
 
-**Method.** K-means on z-scored measures; user chooses k (2–10), the features, the
-missing-value rule and the seed. Nine default features span outcomes, ED flow, staff
-vaccination and patient experience. Z-scoring is required: otherwise ED minutes (range
-≈ 350) would outweigh percentages (range ≈ 10). Only four of the ten highly correlated
-patient-experience scores are included by default, so that one survey does not dominate
-the distance.
+**Method.** I chose k-means because it gives each group an interpretable average profile without requiring predefined labels. It tends to find compact groups and will still assign every hospital to a group when boundaries are weak.
 
-**Result at k = 3** (`/api/analysis/clusters?k=3`):
+The nine default features cover readmissions, mortality, ED time, leaving the ED unseen, staff flu vaccination and four patient-experience scores. Using a subset of the survey measures limits the weight of closely related questions. I standardize each feature by subtracting its mean and dividing by its standard deviation so the numeric scale of minutes cannot dominate percentages. Correlated features can still give one topic extra weight.
 
-| Cluster | n | Profile | Mean stars | Median discharges |
-|---|---|---|---|---|
-| 1 | 1,156 | Patient experience +0.6 to +0.8 SD, short ED stays (−0.6 SD) | 3.49 | 816 |
-| 2 | 948 | Long ED stays (+0.8 SD), lowest mortality (−0.6 SD), 99.6% acute care | 3.40 | 4,954 |
-| 3 | 665 | Patient experience about −1 SD, readmissions +0.7 SD, low staff vaccination | 2.43 | 3,030 |
+**Default fit.** `GET /api/analysis/clusters?k=3&missing=complete&seed=0` uses ten initializations. The dashboard slider covers 2–8 clusters, and the API accepts 2–10. Both default to three. When calling the underlying Python helper directly, pass `k=3` explicitly because its own default is four.
 
-**Surprises.** (a) The clusters are not well separated: silhouette is 0.18, which means
-quality is a continuum and the clusters are regions of it, not types. The dashboard says
-so in plain words. (b) Cluster 2 has the longest ED stays and the lowest mortality: the
-large busy hospitals are slow but clinically strong, so "good" is not one dimension.
-(c) k = 4 looks reasonable on screen but is unstable (below).
+| Profile | Hospitals | Mean stars among rated hospitals | Median discharges | Interpretation |
+|---|---:|---:|---:|---|
+| 1 | 1,156 | 3.49 | 816 | Higher patient-experience scores and shorter ED visits |
+| 2 | 948 | 3.40 | 4,954 | Longest average ED time and lowest mean mortality |
+| 3 | 665 | 2.43 | 3,030 | Lower patient-experience scores and higher readmission rates |
 
-**Validation.**
-- *Seed stability* (`/api/analysis/clusters/validation`): the adjusted Rand index between
-  runs from different random starts is 1.00 at k = 2, 0.97 at k = 3, **0.60 at k = 4**,
-  0.87 at k = 5. At k = 4 two runs can disagree on which hospitals belong together, so
-  the default is k = 3.
-- *External check*: star rating is deliberately not a feature. Mean stars still differ by
-  1.07 between clusters (Kruskal-Wallis p < 0.0001), so the clusters capture something
-  the star rating also sees.
-- *What it does not guarantee*: that three is the "true" number, or that a hospital near
-  a boundary is meaningfully different from its neighbour in the next cluster.
+The second profile illustrates why a single ranking would lose information. It combines about 213 minutes of ED time with the lowest mean mortality among the three groups.
 
-### 7.2 Prediction — how much of one measure is explained by the rest?
+**Why three?** `GET /api/analysis/clusters/validation` compares six single-start runs per k. The adjusted Rand index (ARI) measures how consistently pairs of hospitals stay together across the 15 pairs of runs. Silhouette measures separation, using at most 2,000 hospitals from the lowest-inertia run for each k to bound the distance calculations.
 
-**Method.** Ridge regression (user-set penalty α) or random forest, scored by K-fold
-cross-validation (user-set folds) against a predict-the-mean baseline.
+| k | Silhouette | Mean ARI |
+|---:|---:|---:|
+| 2 | 0.202 | 0.998 |
+| 3 | 0.178 | 0.967 |
+| 4 | 0.151 | 0.600 |
+| 5 | 0.136 | 0.874 |
 
-**Results** (5 folds, ridge α = 10 unless noted):
+Two groups scored highest on separation over the tested range of 2–8. I chose three for exploration because it preserves a more detailed profile with strong agreement across starts. A silhouette of 0.178 indicates substantial overlap. These profiles are useful summaries, with little evidence of sharp boundaries.
 
-| Target | CV R² | Forest R² | Reading |
-|---|---|---|---|
-| Hospital-wide readmission | 0.29 | 0.28 | ridge explained 29% of the variation across held-out hospitals |
-| Hospital-wide mortality | 0.42 | 0.43 | size and Territory status matter most |
-| "Would recommend" score | 0.29 | 0.35 | for-profit ownership and readmissions lower it |
-| ED minutes | 0.59 | 0.63 | mostly hospital size and region |
+**Checks and limitations.** Median filling retains hospitals with at least four of the nine values and fills the other gaps using feature medians. It raises coverage to 4,129 hospitals while silhouette falls to 0.162. Filling near the center can compress differences, and the sample also changes. Mean CMS star ratings differ by 1.07 stars across the default clusters. I withheld stars from clustering, but the ratings draw on related CMS measures, so this is a consistency check with limited independence.
 
-**Surprises.** The random forest scored slightly below ridge on readmissions. These
-results give little reason to prefer the more complex model here. They cannot establish
-that the underlying relationship is linear. ED time had the highest R² of these four
-targets. Size and region contribute to that prediction.
+### 7.2 Prediction — how well can we estimate a hospital’s reported rate?
+
+**Method.** I compare ridge regression and a random forest on the same five shuffled folds, with seed 0. Ridge shrinks coefficients to stabilize a linear fit with correlated predictors. The default penalty, α = 10, is a starting value. The forest can capture nonlinear relationships and interactions. Its 80 trees, 40% feature sampling per split and minimum leaf size of five balance flexibility and computation.
+
+Each hospital must have an observed target. The default feature set adds log discharges, emergency services, ownership, region and hospital type to the eligible quality measures. The baseline predicts the training-fold mean. The model that predicts a hospital never trains on that hospital.
+
+| Target | Hospitals | Ridge R² | Forest R² |
+|---|---:|---:|---:|
+| Hospital-wide readmission | 4,308 | 0.286 | 0.282 |
+| Hospital-wide mortality | 4,245 | 0.420 | 0.434 |
+| Patient recommendation | 3,154 | 0.292 | 0.352 |
+| ED minutes | 4,046 | 0.588 | 0.624 |
+
+**Readmission result.** `GET /api/analysis/predict?target=readm_hosp_wide&model=ridge` explains about 29% of the variation across held-out hospitals. Mean absolute error (MAE) falls from 0.824 to 0.705 percentage points, about a 14% reduction. Ridge has slightly higher R², while forest has marginally lower MAE (0.7045 versus 0.7055). Given that near tie, I prefer the simpler ridge model for readmissions. Forest does better on other targets, especially recommendation scores.
 
 **Validation and leakage.**
-- Every plotted prediction is out-of-fold. The API also returns each hospital’s actual
-  value minus its displayed prediction. A point at +2 for readmissions means the
-  model underpredicted by two percentage points. A few large positive errors stand out
-  near predicted rates of 15–16%. Sparse observations at the high end make it hard to
-  judge how consistently the model performs there.
-- Measures from the target's own family are removed from the features. Heart-failure
-  readmissions are a component of hospital-wide readmissions; leaving them in would
-  inflate R² without telling us anything.
-- The star rating is never a feature, because CMS computes it from these measures. For the
-  same reason the API refuses `target=overall_rating`.
-- Median imputation and scaling are fitted inside each training fold through a
-  scikit-learn pipeline, so test-fold values never influence them.
-- Fold-to-fold R² ranges from 0.22 to 0.35 for readmissions, so the second decimal of
-  0.29 is not meaningful.
-- *Not guaranteed*: performance on a future release (no temporal split is possible with
-  one snapshot), or any causal reading of the coefficients.
 
-### 7.3 Group comparison — do groups differ, and by how much?
+- I remove measures in the target’s family and exclude overall star rating. Related readmission rates and a composite rating could indirectly reveal the target.
+- Each training fold supplies its own medians and scaling parameters. Category indicators and the minimum count of 20 are determined before splitting. A stricter pipeline would learn those categories within each fold too.
+- The API returns residuals as the observed value minus the prediction rounded to three decimals. A residual of +2 means a two-percentage-point underprediction for readmissions. Several large underpredictions appear near fitted rates of 15–16%. The right tail is sparse. Summary metrics use full-precision predictions.
+- Readmission fold R² ranges from 0.217 to 0.351. The small difference between methods is weak evidence for choosing a winner. Feature bars describe a separate full-sample refit. They do not estimate causal effects.
+- These folds test hospitals from one snapshot. To assess future performance, I would evaluate a later release and prevent overlapping reporting windows or related hospital systems from leaking across splits. I would use nested validation before claiming an optimal penalty.
 
-**Method.** Group means with percentile-bootstrap confidence intervals (user-set
-confidence level, 1,000 resamples), a Kruskal-Wallis test and the ε² effect size. The
-bootstrap is used because several measures are skewed (ED "left without being seen").
+### 7.3 Group comparison — how large are the differences?
 
-**Results.**
-- Readmission by ownership: non-profit 16.07% vs for-profit 16.47%. Statistically clear
-  (p < 0.0001), but ε² = 0.015, a small effect: a gap of 0.4 percentage points.
-- Readmission by region: Territory hospitals average 18.8% against 15.9–16.5% elsewhere
-  (ε² = 0.07, n = 50).
-- ED minutes by ED volume: 124 minutes (low) to 198 (very high), ε² = 0.44, a large
-  effect, and a useful sanity check because the direction is known in advance.
+**Method.** For each group I resample hospitals with replacement 1,000 times and recompute the mean. Percentile intervals show uncertainty in that mean without assuming normal raw scores. Skewed ED measures motivated this choice. I skip and list groups with fewer than 20 hospitals. That avoids unstable displays at the cost of losing information about small groups.
 
-**Validation.** Group sizes sum to the number used, and the size-weighted mean of group
-means equals the overall mean (tested). A wider confidence level gives a wider interval
-(tested). Groups under 20 hospitals are skipped and listed rather than shown with
-meaningless intervals.
+The Kruskal–Wallis test compares ranks across all included groups. It can detect distributional differences, including differences in shape. The test does not identify which pair differs or directly test a difference between means. I report the rank effect size ε² alongside the p-value because large samples can detect small differences.
 
-**Not guaranteed.** Each hospital counts once whatever its size, so this compares the
-average hospital, not the average patient. Groups differ in case mix and location;
-differences between them are not effects of the grouping.
-
-### 7.4 Sensitivity — does a finding survive different cleaning choices?
-
-**Method.** One correlation is re-estimated under 3 × 3 × 3 = 27 scenarios: missing-value
-handling (hospitals with both values / hospitals with all 23 measures / median
-imputation) × outliers (keep / winsorise 1–99% / drop beyond 3 × IQR) × minimum size
-(0 / 300 / 1,000 discharges).
-
-**Results.**
-- *Patient recommendation vs readmission*: r = −0.33 by default and between −0.35 and
-  −0.28 in all 27 scenarios, every interval excluding zero. **Robust.** Hospitals that
-  patients recommend have lower readmission rates, however the data are cleaned.
-- *ED minutes vs patient recommendation*: r ranges from −0.14 to **+0.07** and changes
-  sign. **Fragile.** Among all hospitals longer ED stays go with lower scores; among large
-  hospitals only, the relation disappears or reverses. Hospital size confounds both, so
-  this association should not be reported as a finding.
-
-**Surprise.** Outlier handling barely matters (mean r changes in the third decimal).
-Which hospitals are included (missing-data rule and size threshold) matters far more.
-Median imputation consistently pulls correlations toward zero, which is the expected
-cost of putting many hospitals at one identical value.
-
-### 7.5 Ownership — do for-profit hospitals differ from non-profits, and why?
-
-**Question.** For-profit hospitals looked worse on several measures in the group comparison
-(§7.3). Is that because of ownership, or because for-profits are a different kind of hospital
-in different places, serving different patients?
-
-**Method.** For each of 14 measures, a regression of the measure on a for-profit indicator,
-adding controls one step at a time (`/api/analysis/ownership`):
-
-| Step | Controls | Sample |
+| Comparison | Result | Interpretation |
 |---|---|---|
-| 1 | none (the plain difference in means) | all in-scope for-profit and non-profit hospitals |
-| 2 | + size (log discharges), critical access status, ED volume | hospitals with a size value |
-| 3 | + state (fixed effects) | same |
-| 4 | same as step 3 | only hospitals with income data |
-| 5 | + low-income patient share (`dual_pct`) | same as step 4 |
+| Readmission by ownership | Non-profit 16.07%, all for-profit 16.47% | The descriptive gap is 0.40 percentage points. The four-group test gives p < 0.0001 and a small ε² of 0.015. |
+| Readmission by region | Territories 18.77%, other regions 15.85–16.48% | ε² = 0.072. Only 50 hospitals contribute to the territory mean. |
+| ED minutes by volume | Low 124 minutes, very high 198 | ε² = 0.438. The much larger difference is consistent with a relationship between throughput and wait times. |
 
-Step 4 exists so that the change from step 4 to step 5 isolates the effect of adding income;
-comparing step 3 with step 5 would mix the income control with the change of sample. Standard
-errors for these five regressions are clustered by state, because hospitals in one state
-share markets and regulation. The separate income-quintile interaction model uses HC1
-heteroskedasticity-robust standard errors, which assume independence across hospitals.
-The user chooses which for-profit group to compare (investor-owned, physician-owned, or both),
-the measure for the five-step chart and income groups, and the confidence level.
+**Checks.** For `GET /api/analysis/compare?measure=readm_hosp_wide&group_by=ownership` the retained groups total 4,294 hospitals. The tests verify that group sizes reconcile and that the size-weighted mean of group means equals the overall mean over included hospitals. A higher confidence level generally widens the intervals without changing observed means.
 
-For readmissions, the state-adjusted gap is +0.408 percentage points across 3,266
-hospitals. Restricting the sample to 2,394 with income data moves it to +0.460.
-Adding the share of patients eligible for both Medicare and Medicaid on that same
-sample gives +0.405. The relative reduction of about 12% uses steps 4 and 5.
-Rounding steps 3 and 5 to two decimals gives +0.41 for both and obscures this change.
-The intervals describe individual estimates. They do not test the change between steps.
+Each hospital contributes once. The mean describes the average reporting institution in the included groups. Estimating a patient-level rate would require compatible denominators and case definitions. Shared hospital systems may also reduce the independence assumed by the bootstrap.
 
-**Who the groups are.** Investor-owned hospitals are 58% in the South (non-profits 29%), only 9%
-critical access (29%), and smaller (median 1,366 vs 1,750 discharges). They do not serve poorer
-patients on average: their median low-income share is 19.1% against 20.9%, although they are
-over-represented in both the wealthiest (28% vs 17%) and the poorest (21% vs 19%) income groups.
+### 7.4 Sensitivity — which findings survive different cleaning choices?
 
-**Results, investor-owned vs non-profit** (gap = for-profit minus non-profit):
+**Method.** I recompute Pearson’s correlation for the 27 combinations of three decisions.
 
-| Measure | 1. Raw | 3. + size, type, ED, state | 5. + income | Reduction from step 4 to 5 |
-|---|---|---|---|---|
-| Readmission rate (pts) | +0.51 | +0.41 | +0.41 | 12% |
-| Heart failure readmission (pts) | +0.41 | +0.37 | +0.31 | 17% |
-| 30-day mortality (pts) | +0.26 | +0.14 | +0.13 | 7% |
-| "Would recommend" (0-100) | −3.0 | −2.9 | −2.8 | 11% |
-| Discharge information (0-100) | −3.3 | −2.6 | −2.4 | 9% |
-| Staff flu vaccination (pts) | −14.2 | −11.9 | −12.6 | 1% |
-| CMS star rating | −0.53 | −0.50 | −0.39 | 20% |
-| Readmission payment penalty (pts) | +0.08 | +0.14 | +0.14 | 3% |
-| Minutes in the ED | −16.0 | −14.5 | −16.8 | (for-profits faster) |
-| ED patients leaving unseen (pts) | −0.29 | −0.27 | −0.35 | (for-profits better) |
-| Patient safety composite (PSI 90) | −0.04 | −0.02 | −0.03 | (for-profits better) |
-| Sepsis care (pts) | −0.9 | −3.1 | −2.4 | not significant at any step |
+| Choice | Alternatives | Why vary it? |
+|---|---|---|
+| Missing scores | Both selected values observed, all 23 measures observed, or median filling where at least one selected value is observed | Complete profiles can favor larger hospitals. Filling can reduce apparent variation. |
+| Outliers | Retain, cap each measure at its 1st and 99th percentiles, or exclude hospitals beyond three interquartile ranges outside the quartiles of either measure | Extreme values can influence correlations while still describing genuine care conditions. |
+| Size | No minimum, at least 300 discharges, or at least 1,000 | Volume thresholds can change which hospital types remain. |
 
-After full adjustment investor-owned hospitals are clearly worse on 10 of 14 measures and clearly
-better on 3. Within each of the five income groups the readmission gap stays positive, from
-+0.33 to +0.60 points, with every 95% interval above zero.
+**Results.** The default uses observed pairs with no trimming or size threshold.
 
-**Surprises.**
-- *Location explains about half of the mortality gap and almost none of the patient-experience
-  gap.* Adding state moves mortality from +0.26 to +0.14 but leaves "would recommend" unchanged.
-- *Income adjustment changes the estimate modestly.* Low-income share correlates with
-  readmissions (rank correlation 0.24). Adding it reduces the estimated ownership gap
-  by 12% in this sample. The proxy misses patients outside Medicare.
-- *Size adjustment increases the estimated penalty gap.* The raw gap is +0.085 percentage
-  points across 2,425 hospitals. Among the 2,394 with discharge counts, the gap is +0.092
-  before adjustment, +0.142 after adjusting for log discharges and +0.146 after also
-  controlling for ED volume. All hospitals with penalty data are general acute-care
-  hospitals, so the model drops the constant critical-access indicator.
-- *Physician-owned hospitals tell the opposite story.* Unadjusted, they have 0.71 points lower
-  readmission than non-profits. 81% of them are in the wealthiest income group (median
-  low-income share 4.9%), 47% have no emergency department and 77% have no star rating. Adding
-  income removes 71% of their readmission advantage (−0.63 to −0.18). Their good numbers are
-  largely about who their patients are.
+| Pair | Default hospitals | Default Pearson r | Range over 27 scenarios |
+|---|---:|---:|---:|
+| Recommendation and readmission | 3,147 | −0.333 | −0.349 to −0.281 |
+| ED time and recommendation | 2,904 | −0.139 | −0.142 to +0.066 |
 
-**Validation.**
-- *Arithmetic check (tested):* the step-1 gap equals the difference in group means; steps 4 and 5
-  use exactly the same hospitals; the income-group sample sizes add up to the step-5 sample.
-- *External cross-check:* CMS's own readmission penalty already compares each hospital only with
-  others in the same income group. Investor-owned hospitals still pay a 0.14-point larger penalty,
-  which agrees with the step-5 result from an independent calculation.
-- *Matched pairs (exploratory, not in the API):* pairing each investor-owned hospital with the
-  nearest-sized non-profit in the same state and type (604 pairs) gave the same signs and similar
-  sizes: readmission +0.47 points, star rating −0.57.
-- *What it does not guarantee:* that nothing else explains the gaps. Unmeasured differences in
-  case mix, rural isolation, nurse staffing, or system membership could. The income measure
-  covers Medicare patients only.
+For the first pair, the default 95% interval is −0.364 to −0.302 and Spearman’s rank correlation is −0.325. All 27 intervals exclude zero. The direction holds under the tested assumptions. Averaging r across the other choices, the missing-data rules span about 0.029, compared with just 0.003 for outlier handling.
+
+For the second pair, the largest change occurs across discharge thresholds. Mean r across the other choices moves from −0.075 with no minimum to +0.057 at 1,000 discharges. The correlation can reverse sign. Selection by size changes the population and could contribute to the reversal. The grid cannot identify a causal explanation.
+
+**Limits.** The intervals use Fisher’s transformation and assume independent observations. They omit imputation uncertainty. These scenarios reuse many of the same hospitals. Treat them as one sensitivity analysis. Compare `GET /api/analysis/sensitivity` with `GET /api/analysis/sensitivity?x=ed_minutes&y=px_recommend`.
+
+### 7.5 Ownership — how does the gap change after adjustment?
+
+**Why two ownership comparisons?** Section 7.3 combines investor-owned and physician-owned hospitals. The Ownership tab separates them because their unadjusted readmission differences relative to non-profits point in opposite directions. The default investor-owned comparison gives **+0.511 percentage points**. Physician-owned hospitals give **−0.708**. Selecting `comparison=all_for_profit` gives **+0.397**, consistent with the broader comparison.
+
+**Method.** For each of 14 outcomes, ordinary least squares estimates the gap between a selected for-profit group and non-profits. Each model requires an observed outcome. In the unadjusted model the ownership coefficient equals the difference in group means. Adding covariates changes the comparison to account for measured differences in scale, local context and patient population.
+
+The following results use `GET /api/analysis/ownership?comparison=proprietary&measure=readm_hosp_wide&confidence=0.95`.
+
+| Step | What changes for hospital-wide readmissions | Hospitals | Gap in percentage points | 95% interval |
+|---|---|---:|---:|---:|
+| 1 | Compare observed means | 3,266 | +0.511 | +0.296 to +0.725 |
+| 2 | Add log discharges, critical-access status and ED volume | 3,266 | +0.547 | +0.333 to +0.761 |
+| 3 | Add state indicators | 3,266 | +0.408 | +0.248 to +0.569 |
+| 4 | Restrict to hospitals with income data. Critical-access status is constant here. | 2,394 | +0.460 | +0.314 to +0.605 |
+| 5 | Add the share of Medicare stays involving patients also enrolled in full Medicaid | 2,394 | +0.405 | +0.297 to +0.513 |
+
+**Why step 4 matters.** The sample loses 872 hospitals when the income proxy is required. Only steps 4 and 5 isolate the change associated with adding that predictor on the same hospitals. Using the unrounded estimates, `1 − 0.405028 / 0.459720` gives a relative reduction of **11.9%**, or about **0.055 percentage points** in absolute terms. The intervals describe each estimate separately. They do not test whether the change itself is statistically significant.
+
+**Why state matters.** State indicators account for differences in average levels across states. Clustering standard errors by state allows errors within each state to be related. These serve different purposes. A separate ownership-by-income-group interaction model uses HC1 robust errors, which allow unequal variance but still assume independent hospitals. Hollow markers identify groups with fewer than ten for-profit hospitals.
+
+**Other results.** Across 14 fully adjusted comparisons, 10 gaps point toward poorer outcomes for investor-owned hospitals and three toward better outcomes with individual 95% intervals excluding zero. The sepsis-care interval includes zero. These are exploratory comparisons without a multiple-testing correction. The payment penalty gap is about +0.14 percentage points. Its direction agrees with the readmission result, although the two outcomes share underlying information.
+
+For physician-owned hospitals, adding the proxy changes the gap from −0.634 to −0.185 percentage points. The latter interval spans −0.454 to +0.084. This example shows how pooling ownership groups can conceal differences.
+
+**Validation and limits.** Tests check the unadjusted gap against group means, the sample sizes in steps 4 and 5 and the income group totals. Dual eligibility reflects part of the Medicare population and has different coverage from the main quality measures. Staffing, disease severity, referral patterns and system membership could still differ. These regressions estimate associations and cannot establish what would happen if a hospital changed ownership.
 
 ## 8. API design
 
-REST-style, read-only, JSON over `GET`. Full reference in [API.md](API.md); interactive
-documentation generated from the code at `/docs`.
+[FastAPI routes](../app/main.py) validate inputs and call [the analysis functions](../app/analysis.py). I chose separate read-only GET routes because the analyses accept different parameters and a reader can reproduce each query with a URL. JSON supports nested results and metadata. The cleaned records endpoint also supports CSV export. [API.md](API.md) documents schemas, defaults, examples and errors. The running service exposes interactive documentation at `/docs`.
 
-| Decision | Reason | Alternative rejected |
-|---|---|---|
-| One route per analysis | Each has different parameters; separate routes give each its own validation and documentation | One `POST /analysis` with a type selector: less discoverable, weaker validation |
-| `GET` with query parameters | Analyses are read-only and deterministic, so requests are cacheable, bookmarkable and can be pasted into a browser or `curl` | `POST` bodies |
-| Parameters validated with ranges | Bad input fails fast with HTTP 422 and a structured message naming the parameter | Silently clamping values, which hides mistakes |
-| Responses echo `params` with defaults filled in | A saved response is self-describing and reproducible | — |
-| Responses carry `validation` and `notes` | Caveats travel with the numbers to programmatic users who never see the dashboard | Caveats only in the UI |
-| Pagination on `/api/hospitals` (`limit` ≤ 1000, `next_offset`) | Bounded response size as the table grows | Returning everything |
-| Column names checked against a whitelist; values bound as SQL parameters | Prevents SQL injection (tested) | String-built queries |
-| In-memory LRU cache keyed by (analysis, parameters) | Results are deterministic until the pipeline is re-run; a repeated random-forest request drops from about 10 s to under 0.5 s | Recomputing each time |
+| Request | Response and use |
+|---|---|
+| `GET /api/pipeline` and `GET /api/schema` | Provenance, cleaning log, column descriptions, units and available measures |
+| `GET /api/hospitals?state=CT&limit=5` | Cleaned hospital records and pagination fields such as `next_offset` |
+| `GET /api/hospitals/010001` | One registry record and its long-form measures for inspection |
+| `GET /api/summary` and `GET /api/correlations?method=spearman` | Counts, means, reporting coverage and pairwise correlations |
+| `GET /api/analysis/clusters?k=3` and `GET /api/analysis/clusters/validation` | Profiles, projected coordinates, separation and agreement across seeds |
+| `GET /api/analysis/predict?folds=5` | Out-of-fold predictions, residuals, baseline metrics and feature summaries |
+| `GET /api/analysis/compare?group_by=ownership` | Group sizes, means, intervals, rank test and effect size |
+| `GET /api/analysis/ownership?comparison=proprietary` | Group profiles, five adjustment steps and gaps by income group |
+| `GET /api/analysis/sensitivity?x=px_recommend&y=readm_hosp_wide` | Each scenario’s estimates, sample size and interval plus the overall summary |
 
-**How the dashboard uses it.** The page is static HTML and JavaScript with no data and no
-statistics of its own. On load it calls `/api/schema` to fill the dropdowns. Each panel
-calls one route and draws the JSON. The request URL and timing are printed under every
-panel and link to the raw response, so the dashboard documents its own API use.
+**Dashboard integration.** The [JavaScript client](../app/static/app.js) fetches the schema, reads controls and requests results from the same server. For example, changing k requests new cluster assignments. The browser positions and labels the points using the returned coordinates. The link below the analysis opens the actual JSON request. A saved offline HTML preview uses fixed responses and cannot demonstrate live API integration.
+
+**Validation and performance.** Invalid parameters such as `k=1` return HTTP 422 with a structured error. An unknown facility ID returns 404. The records query checks requested column names against the schema and binds filter values as SQL parameters. The default record page contains 100 hospitals, with a maximum of 1,000. The browser requests 15 at a time. A per-process cache keeps up to 256 recent analysis results keyed by analysis and parameters. The server also caches hospital data in memory. Refreshing SQLite requires restarting the server to avoid stale results.
 
 ## 9. Dashboard design
 
-Seven tabs follow the pipeline in order: Pipeline, Data, then the five analyses. Each
-analysis tab opens with the question it answers and ends with a one-sentence plain-language
-conclusion generated from the result.
+Seven tabs follow the path from sources to results. Pipeline and Data establish what was measured and who is represented. The remaining tabs let a reader change a parameter, inspect the resulting figure and open the API response.
 
-| View | Chosen | Obvious alternative and why not | What it may hide |
-|---|---|---|---|
-| Pipeline | Six clickable stage cards with live counts, plus the source and cleaning-log tables | A static diagram would drift out of date; these numbers come from `/api/pipeline` | — |
-| Missingness | Sorted horizontal bars | A hospital × measure missingness matrix shows patterns but is unreadable at 4,612 rows | Whether the same hospitals are missing across measures |
-| State averages | Geographic map with labelled callouts for small states, a territory selector and a national comparison | Equal tiles gave small states more space but made geography harder to recognise. Simplified Census boundaries from [US Atlas](https://github.com/topojson/us-atlas) are bundled for offline use. | Area reflects geography. The detail panel reports hospital counts and the number contributing to each selected mean. |
-| Correlations | Heatmap, diverging blue–grey–red, fixed −1 to +1 scale | 24 × 24 scatterplots are unreadable | Non-linear relations; differing n per cell (shown on hover) |
-| Clusters | PCA scatter coloured **and** shaped by cluster, beside a centroid heatmap | The scatter alone shows separation but not meaning; the heatmap alone shows meaning but not overlap | The two axes keep only 57% of the variance; the caption says so |
-| Cluster validation | Two stacked small charts sharing the k axis | One chart with two y-axes invites comparing unrelated scales | — |
-| Prediction | Predicted-vs-actual scatter with the perfect-prediction diagonal; headline tiles put the baseline next to the model | An R² number alone hides how the model fails: here it visibly compresses predictions toward the mean | Overplotting in the centre (reduced with transparency) |
-| Residuals | Signed out-of-fold errors against predicted values with a dashed zero line | A histogram hides where underprediction and overprediction occur along the prediction range | Overlapping points and sparse tails can disguise changes in spread. This is a visual diagnostic. |
-| Importance | Horizontal bars, coloured by "quality measure" vs "hospital characteristic" | A coefficient table is harder to scan | Correlated features share importance |
-| Group comparison | Dot with confidence-interval bar, and a dashed overall-mean line | **Bar chart:** bars must start at zero, and 16.07 vs 16.47 would look identical. **Box plot:** shows spread of hospitals, not uncertainty of the mean, which is the question asked | The axis is zoomed, which can exaggerate small gaps; the caption warns, and the effect size is stated in words |
-| Ownership: who they are | Side-by-side profile table (size, critical access, region, income) before any gap is shown | Jumping straight to the gaps invites a causal reading; showing how different the groups are first explains why adjustment is needed | — |
-| Ownership: selected measure | Five dots with confidence intervals, hospital counts and values in the original units. Shading pairs steps 4 and 5. | A before-and-after chart skips the sample restriction. Here readers can see how much the estimate moves when the sample shrinks. | Even on the same sample, changes in the adjusted gap cannot establish causation. |
-| Ownership: gaps | Forest plot, one row per measure, three markers (raw, state-adjusted, income-adjusted) in standard-deviation units, signed so right = for-profit worse | **Grouped bar chart:** bars for 14 measures × 3 steps in different units cannot share an axis; standardising and signing by "worse" puts all on one scale and makes "does it cross zero" the visual question | SD units hide the real size; the table below gives every gap in the measure's own units |
-| Ownership: by income | Dot with interval for each of the five CMS income groups; hollow dots where fewer than 10 for-profits | A single interaction coefficient hides whether the gap is consistent; five dots show it directly | The groups are quintiles of all programme hospitals, not equal-sized for each ownership type |
-| Sensitivity | Three labelled 3 × 3 heatmaps with the same −1 to +1 scale. Each panel uses a different missing-data rule. | A long interval plot repeats labels and makes it harder to isolate one cleaning choice. Reading down changes the outlier rule and reading across raises the discharge threshold. | Colour hides fine differences. Each button prints r and reveals n, the 95% interval and Spearman ρ. Expand the interval plot to check uncertainty across scenarios. A star marks the default there. |
+| View | Why this display | What to watch for |
+|---|---|---|
+| Pipeline | Six interactive stages connect source records, cleaning counts, storage and API output. A static diagram would drift from the actual run. | Inspect the source dates and log when releases change. |
+| Data coverage | Horizontal bars sort measures by missingness. Thousands of hospital rows would make a full missing-value matrix difficult to read. | The bars hide whether the same hospitals are missing several measures. |
+| State averages | Geography makes regional patterns easier to recognize than a ranked list. [US Atlas](https://github.com/topojson/us-atlas) boundaries are bundled with the app. Callouts and selectors keep small states and territories accessible. | Large states attract attention. Five approximate color groups show relative magnitude. Darker means a higher value, which can be favorable or unfavorable. Read the reporting count and national mean. |
+| Correlations | A matrix compares 24 variables on a common −1 to +1 scale. Spearman measures rank association and Pearson measures linear association. | Cells use different reporting pairs and require at least 30 observations. A coefficient can hide curvature and outliers. |
+| Clusters | Principal component analysis (PCA) reduces nine dimensions to two for display. The adjacent centroid heatmap explains which features distinguish the profiles. | Clustering uses all selected features. The default projection retains 57.3% of variance, so two points close on screen can differ in the original features. |
+| Cluster validation | Separate panels share the k axis so the reader can compare separation and stability without a dual-axis plot. | Stable assignments can still overlap substantially. |
+| Prediction | A diagonal line shows perfect predictions. The separate residual plot shows where signed errors occur, which a single score or error histogram would hide. | Transparent points reduce overlap. A few hospitals at the extremes provide little evidence about error spread there. |
+| Feature summaries | Horizontal bars make relative magnitudes easy to scan. Ridge coefficients have direction. Forest impurity importance has no sign. | Correlated features can share importance. Neither chart identifies causes. |
+| Compare | Dots and intervals show group means and their uncertainty. A boxplot would emphasize the spread of individual hospital values. | The zoomed axis can exaggerate small differences. Read the units and effect size. |
+| Ownership | A profile table precedes the five-step chart. Counts and shading emphasize the same-sample comparison. The separate 14-outcome plot standardizes gaps so different units can share an axis. | Positive standardized gaps mean worse outcomes for the for-profit group. For practical size, use the original units in the focused view. The income-group plot flags small samples. |
+| Sensitivity | Three labeled 3 × 3 heatmaps make one rule easy to change at a time. An expandable interval plot retains uncertainty. | The common −1 to +1 scale can hide small differences. Each cell prints r and reveals n, the interval and Spearman’s correlation when selected. |
 
-**Parameters change interpretation, and the interface shows that.** Raising k splits
-clusters but the stability chart shows when the split stops being reproducible. Raising
-the confidence level widens the intervals. Raising the ridge penalty shrinks coefficients
-toward zero without much change in R², which shows the coefficients are less certain
-than the fit.
-
-**Accessibility and interpretability.**
-- Colours are a colour-blind-checked palette; clusters and scenario groups use marker
-  shape as well as colour, so identity never depends on colour alone.
-- Diverging scales have a neutral grey midpoint; magnitude uses a single hue.
-- Every chart has a caption saying how to read it, and each has either a table of the
-  same numbers or a link to the raw JSON.
-- Controls are native HTML elements with labels and visible keyboard focus; the layout
-  reflows to one column on narrow screens; light and dark themes follow the system setting.
-- Jargon is explained where it appears ("silhouette (how well separated clusters are)").
-- Not done: screen-reader descriptions of the charts themselves. The tables and JSON
-  links are the fallback.
+**Accessibility.** The dashboard combines color with text, marker shapes and numerical labels. Keyboard users can select a state or a heatmap cell. Controls have labels and visible focus, the layout adapts to narrow screens, and light and dark themes follow the device. Tables and API links provide alternatives to graphical marks. Some chart details still depend on hover. Full screen-reader descriptions and keyboard access to every point remain areas for improvement.
 
 ## 10. Scalability
 
-Current size: n = 5,435 hospitals, 836,280 measure rows, p = 23 measure columns.
-Measured on a laptop: cleaning under a minute; clustering 0.8 s; validation 2.6 s; ridge
-0.5 s; random forest about 10 s; compare 0.15 s; sensitivity 0.7 s.
+The current build has 5,435 hospitals, 836,280 long-form rows and 23 selected measures. Adding releases increases both the number of records and the risk of counting a facility more than once. A multi-release design would include a release or reporting period in the key, track definition changes and account for repeated hospitals in validation.
 
-Hospital counts cannot grow much, but the same pipeline applied to ward-level or
-physician-level data, or to twenty years of quarterly releases, would raise n by 10× to 1,000×.
-
-| Stage | What breaks as n (rows) or p (measures) grows | First symptom |
+| Stage | Bottleneck as the data grow | Change I would make |
 |---|---|---|
-| Acquisition | One 173 MB file is fine; 100 quarterly releases is about 25 GB downloaded serially | hours of download, rate limiting |
-| Cleaning | pandas loads each file fully as Python strings (about 5–10× the file size in memory) | out-of-memory at roughly 10× |
-| Storage | SQLite handles the volume, but allows one writer and a full rebuild replaces the file | rebuild time; no concurrent refresh |
-| Clustering | k-means is O(n·k·p·iterations): fine. The silhouette is O(n²): already sampled at 2,000 points. Seed-stability multiplies the cost by the number of seeds and k values | validation takes minutes |
-| Prediction | Random forest is about O(trees · n log n · p) per fold: 10 s now, minutes at 10× | request timeouts |
-| Comparison | Bootstrap allocates an n_boot × n matrix per group: 1,000 × 1 M values = 8 GB | memory error |
-| Ownership | 70 regressions per request, each with ~50 state dummy columns (≈ 3 s now); cost grows with measures × states × rows | slow first request; more so with county or hospital-system fixed effects |
-| API | Analyses run inside the request, on one process; a long forest blocks other users. Cluster and predict responses include every point (about 0.5 MB now) | slow responses, large payloads |
-| Dashboard | SVG scatter plots slow down beyond about 10,000 points | laggy hover and zoom |
-| p grows | Complete-case filtering loses more hospitals with every added measure; distances become less meaningful in high dimensions; the correlation heatmap becomes unreadable past about 50 | shrinking, biased samples |
+| Acquisition | Repeated full downloads increase transfer time and exposure to rate limits. | Compare source metadata and checksums, fetch changed inputs and archive each release with its manifest. |
+| Cleaning | pandas reads whole files as strings and creates intermediate tables. At ten times the volume, memory can become the first constraint. | Process in batches, validate types early and write partitioned Parquet files. Check key uniqueness across batches. |
+| Storage | A complete SQLite rebuild takes longer and the database allows one writer. | Query release partitions with DuckDB. For concurrent updates use PostgreSQL and publish validated versions atomically. |
+| Clustering | K-means work grows roughly with rows × features × clusters × iterations per start. Doubling rows would roughly quadruple full pairwise distance work for silhouette. | Keep the existing 2,000-point silhouette cap, test mini-batch clustering and monitor profile stability. |
+| Modeling | Cross-validation repeats fits. Ownership estimates up to 70 main regressions per request. More prediction features also reduce complete-case coverage. | Precompute defaults. Queue expensive jobs, reuse versioned results and track retention as features change. |
+| Bootstrap | A 1,000 by 1,000,000 matrix occupies about 8 GB at eight bytes per entry, before temporary arrays. | Generate resamples in batches and retain only the means needed for interval endpoints. |
+| API | Long calculations compete for CPU. Pagination limits record pages but prediction and clustering still send every point. | Include the data version in cache keys, bound job concurrency and provide summary responses with paginated details. |
+| Browser | Large scatterplots slow rendering. Doubling the number of measures quadruples correlation cells. | Use density bins or a labeled display sample, retain full-data statistics on the server and let readers filter measures. |
 
-**Changes, in the order I would make them:**
-
-1. **Pre-compute and persist default results.** Run each analysis at its default
-   parameters at the end of the pipeline and store the JSON. The first page view then
-   costs nothing. (The in-memory cache already does this after the first request.)
-2. **Background jobs for slow analyses.** `POST` returns a job id, the client polls
-   `GET /jobs/{id}`. Removes request timeouts and stops one forest from blocking the server.
-3. **Return summaries, not points.** Send a 2-D binned density (or a fixed random sample of
-   2,000 points) for scatter plots instead of every hospital, and switch the charts to
-   WebGL rendering. Payload and rendering become independent of n.
-4. **Parquet plus DuckDB for the long table**, partitioned by release. Cleaning becomes
-   streaming and columnar instead of all-in-memory; then PostgreSQL if concurrent writes
-   are needed.
-5. **Cheaper algorithms:** MiniBatchKMeans; histogram gradient boosting instead of a
-   random forest; bootstrap in chunks or analytic intervals for large groups.
-6. **Incremental acquisition:** compare the catalog's `modified` date with the manifest
-   and download only files that changed.
+I would measure peak memory, uncached and cached response times, payload size and browser render time at the current size, twice the rows and ten times the rows. These are proposed scaling tests. The estimates above describe expected costs rather than results from a load test.
 
 ## 11. Limitations and failure modes
 
-**Most fragile assumptions.**
-1. *Published scores are comparable across hospitals.* They are risk-adjusted by CMS models
-   that also shrink small hospitals toward the national mean. That is why prediction
-   errors are smaller for small hospitals (Spearman +0.21 between absolute error and
-   size): they have been made to look average.
-2. *Missing values can be ignored or filled.* They are not missing at random (§6).
-3. *One snapshot.* Measures cover different windows (some July 2022–June 2025, others
-   calendar 2025). Correlating them assumes hospital performance is stable across windows.
-4. *Hospitals are independent.* Many belong to systems that share management, so
-   confidence intervals are somewhat too narrow.
-5. *Ecological data.* Everything is hospital-level. "Hospitals with higher recommendation
-   scores have lower readmissions" says nothing about individual patients.
+The analysis describes hospitals observed over overlapping periods. It cannot establish individual patient risk, time trends or the effect of changing ownership. The rank correlation between prediction error magnitude and discharge count is about +0.21 for readmissions. Reporting rules, case mix or adjustment of small-sample estimates could contribute. The available data cannot distinguish those explanations.
 
-**What would break the system or the conclusions.**
+| Failure | How it could change the answer | Current check and remaining gap |
+|---|---|---|
+| Renamed or retired measure | A column disappears or loses coverage. | The log records unexpected tokens and the schema reports missingness. Add minimum coverage checks for required fields. |
+| Changed suppression or eligibility | Fewer small hospitals contribute, shifting comparisons. | Review reporting counts by hospital type and repeat section 6 on each release. Automated alerts are still needed. |
+| Revised definition or reporting period | Two rates with the same label can describe different populations. | Dates are stored for each measure. Check revised dictionaries and window overlap before combining releases. |
+| Incomplete download or stale cache | The UI can show a prior snapshot or mixed versions. | Staged files, hashes and retries protect inputs. Verify the build manifest and restart after replacing SQLite. |
+| HRRP year or join changes | The income proxy can refer to different patients or periods. | The file is pinned and matched counts are logged. Review unmatched IDs, eligibility and overlapping dates before refreshing. |
+| Shared systems and repeated testing | Intervals can be too narrow and some apparent differences can occur by chance. | Main ownership models cluster errors by state. Other methods have weaker dependence safeguards. Confirmatory work would specify primary outcomes and address multiplicity. |
+| Model drift | Cluster assignments or prediction accuracy change over time. | Seed checks and cross-validation describe this snapshot. A later release is needed for temporal validation. |
 
-| Failure | Effect | Current defence | Gap |
-|---|---|---|---|
-| Schema drift: column renamed, measure retired | Pivot produces an empty column or the script raises a KeyError | Unexpected non-numeric tokens and unmapped categories are counted in the cleaning log | No hard check that each expected measure has a minimum number of values |
-| CMS changes a suppression rule | Missingness shifts; complete-case samples change composition | Missingness per column is in `/api/schema` | No alert when it moves between releases |
-| Measure redefined (e.g. the hospital-wide measures became "hybrid" versions) | Values not comparable with older releases | Reporting periods are stored per row | No cross-release comparison is attempted |
-| Download blocked or rate-limited | Acquisition fails | Retries with backoff; raw files are kept, so cleaning and serving still work | No mirror |
-| Stale cache | API serves results from the old database after a rebuild | Cache lives in process memory | The server must be restarted after re-running the pipeline; a cache key including the manifest checksum would fix it |
-| Income file goes out of step | A new HRRP year covers a different window, or CMS renames its worksheet columns; the income adjustment silently compares mismatched periods or fails to join | URL pinned to FY 2027; footer row and CCN pattern checked; match count logged (2,911 of 2,912) | No check that the HRRP window still overlaps the Care Compare window |
-| k-means instability | Different clusters on a different seed | Stability chart; default k = 3 | Users can still choose an unstable k |
-| Model brittleness | Coefficients change with a new release | Fold-to-fold R² spread is shown | No temporal validation |
+## 12. What I tried and what changed
 
-**Not attempted.** No causal claims; no patient-level inference; no ranking of individual
-hospitals; no time trends.
-
-## 12. What I tried that did not work
-
-- A custom User-Agent on downloads: blocked with HTTP 403 (§2).
-- Storing measure names on every row: 141 MB database (§5).
-- k = 4 as the default cluster count: looked good, failed the stability check (§7.1).
-- A random forest with 150 full-depth trees: 23 s per request. Reducing to 80 trees with
-  feature subsampling gave 10 s and the same R² to two decimals.
-- Sharing one status line between clustering and its validation: the second result
-  overwrote the first, found while testing in the browser.
-- Installing the Python environment inside the project folder: on Windows, pip failed
-  with a path-length error on a deeply nested folder. The environment now lives in a
-  short path outside the project, and the README says so.
-- Fitting the ownership regressions with every control on every sample: critical-access
-  status is constant among hospitals with income data, which made the design matrix
-  singular. Controls that do not vary in a sample are now dropped before fitting.
-- Using the raw ownership groups from cleaning: "For-profit" mixed investor-owned and
-  physician-owned hospitals, which behave in opposite ways (§7.5), so the ownership
-  analysis goes back to the raw CMS label to separate them.
+- **Downloads.** An early custom User-Agent received HTTP 403. The acquisition script uses the default client header and records failed requests through errors.
+- **Repeated names.** Storing names on every measure row produced an early database of about 141 MB. Separating the name lookup reduced repeated text. The current file is 85.9 MB.
+- **Cluster count.** Four groups looked plausible in projection. The drop in seed agreement from 0.967 at three to 0.600 at four changed the exploratory default.
+- **Forest runtime.** An earlier 150-tree version was slow for interactive use. The current 80-tree model samples features and limits leaf size. The comparison in section 7.2 shows why a more complex model offers little practical gain on readmissions.
+- **Ownership.** Combining all for-profit hospitals concealed opposite raw differences. Keeping the original CMS labels enabled the focused comparison. The income sample also had constant critical-access status, so the fitted models omit that redundant control.
+- **Dashboard feedback.** A shared status line let clustering and validation overwrite each other. Separate messages now show both results.
 
 ## 13. Screenshots
 
-**Pipeline tab.** The six stages with live counts from `/api/pipeline`, the raw sources
-with checksums, and the generated cleaning log. Demonstrates that the dashboard shows the
-whole pipeline, not only final plots.
+**Pipeline.** The six stages connect downloaded sources and checksums to the cleaning log and serving layer.
 
-![Pipeline tab](screenshots/pipeline.png)
+![Pipeline stages, source files and cleaning log](screenshots/pipeline.png)
 
-**Data tab.** Headline tiles, star-rating distribution, missingness by measure, state
-map with state and national reporting counts, correlation heatmap and the paginated record browser. Demonstrates the descriptive
-orientation and the data endpoint in use.
+**Data.** The state map shows how many hospitals report the selected measure. The national comparison and record browser help interpret the map.
 
-![Data tab](screenshots/data.png)
+![Reporting coverage, state map, correlations and records](screenshots/data.png)
 
-**Clusters tab.** The k slider, PCA scatter, centroid heatmap, cluster table, and the
-silhouette and stability charts. Demonstrates a user-controlled parameter and its validation.
+**Clusters.** The k slider changes the grouping. The projection and centroid heatmap show the profiles alongside separation and stability checks.
 
-![Clusters tab](screenshots/clusters.png)
+![Hospital profiles with validation across cluster counts](screenshots/clusters.png)
 
-**Predict tab.** Model against baseline, out-of-fold predicted-vs-actual scatter, feature
-importance and signed residuals. Points above the dashed zero line show underprediction.
+**Predict.** The baseline, held-out predictions and residuals show how the model performs. Points above the dashed residual line indicate underprediction.
 
-![Predict tab](screenshots/predict.png)
+![Prediction performance, feature bars and residuals](screenshots/predict.png)
 
-**Compare tab.** Group means with bootstrap intervals, the overall-mean reference line, and
-a readmission gap of 0.40 percentage points between the highest and lowest group means.
+**Compare.** The group means differ by up to 0.40 percentage points for readmissions. The plot shows bootstrap intervals and an overall reference line.
 
-![Compare tab](screenshots/compare.png)
+![Readmission means and bootstrap intervals by ownership](screenshots/compare.png)
 
-**Ownership tab.** The highlighted steps compare the same 2,394 hospitals before and
-after income adjustment. The plots below compare 14 outcomes and show the selected
-outcome within each income group.
+**Ownership.** The highlighted steps compare the same 2,394 hospitals before and after adding the income proxy. The remaining charts compare outcomes and income groups.
 
-![Ownership tab](screenshots/ownership.png)
+![Five adjustments and the income-group comparison](screenshots/ownership.png)
 
-**Sensitivity tab.** All 27 cells show a negative correlation between recommendation
-and readmission. The outlined cell shows the default and the panel below gives its interval.
+**Sensitivity.** All 27 cells show a negative correlation between recommendation and readmission. The outlined cell identifies the default scenario.
 
-![Sensitivity tab](screenshots/sensitivity.png)
+![Three heatmaps with selected correlation and confidence interval](screenshots/sensitivity.png)
