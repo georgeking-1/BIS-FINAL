@@ -165,7 +165,11 @@ def summary(df: pd.DataFrame, group_by: str | None = None) -> dict:
         "rating_missing": int(s["overall_rating"].isna().sum()),
         "by_state": (s.groupby("state").agg(n=("facility_id", "size"), mean_rating=("overall_rating", "mean"),
                                            mean_readm=("readm_hosp_wide", "mean"), mean_ed_minutes=("ed_minutes", "mean"),
-                                           mean_px_recommend=("px_recommend", "mean"))
+                                           mean_px_recommend=("px_recommend", "mean"),
+                                           n_rating=("overall_rating", "count"),
+                                           n_readm=("readm_hosp_wide", "count"),
+                                           n_ed_minutes=("ed_minutes", "count"),
+                                           n_px_recommend=("px_recommend", "count"))
                      .reset_index().to_dict("records")),
         "measures": describe(s),
     }

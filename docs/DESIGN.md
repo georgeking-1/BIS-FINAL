@@ -390,7 +390,7 @@ conclusion generated from the result.
 |---|---|---|---|
 | Pipeline | Six clickable stage cards with live counts, plus the source and cleaning-log tables | A static diagram would drift out of date; these numbers come from `/api/pipeline` | — |
 | Missingness | Sorted horizontal bars | A hospital × measure missingness matrix shows patterns but is unreadable at 4,612 rows | Whether the same hospitals are missing across measures |
-| State averages | Tile grid, one equal square per state | A geographic choropleth makes Wyoming dominant and Rhode Island invisible, and needs map files | Geography within states; tiles are only roughly positioned |
+| State averages | Geographic map with labelled callouts for small states, a territory selector and a national comparison | Equal tiles gave small states more space but made geography harder to recognise. Simplified Census boundaries from [US Atlas](https://github.com/topojson/us-atlas) are bundled for offline use. | Area reflects geography. The detail panel reports hospital counts and the number contributing to each selected mean. |
 | Correlations | Heatmap, diverging blue–grey–red, fixed −1 to +1 scale | 24 × 24 scatterplots are unreadable | Non-linear relations; differing n per cell (shown on hover) |
 | Clusters | PCA scatter coloured **and** shaped by cluster, beside a centroid heatmap | The scatter alone shows separation but not meaning; the heatmap alone shows meaning but not overlap | The two axes keep only 57% of the variance; the caption says so |
 | Cluster validation | Two stacked small charts sharing the k axis | One chart with two y-axes invites comparing unrelated scales | — |
@@ -518,7 +518,7 @@ whole pipeline, not only final plots.
 
 ![Pipeline tab](screenshots/pipeline.png)
 
-**Data tab.** Headline tiles, star-rating distribution, missingness by measure, state tile
+**Data tab.** Headline tiles, star-rating distribution, missingness by measure, state
 map, correlation heatmap and the paginated record browser. Demonstrates the descriptive
 orientation and the data endpoint in use.
 

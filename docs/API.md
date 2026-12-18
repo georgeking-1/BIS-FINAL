@@ -295,6 +295,10 @@ Example response (real output, lists and long strings shortened):
 the star-rating distribution, per-state averages, and for each measure `n`,
 `missing_pct`, `mean`, `sd`, `min`, `p25`, `median`, `p75`, `max`.
 
+Each `by_state` row includes the total in-scope hospital count `n`. The fields
+`n_rating`, `n_readm`, `n_ed_minutes` and `n_px_recommend` count the hospitals
+contributing to each corresponding mean. A count of zero gives a null mean.
+
 `/api/correlations?method=spearman|pearson` returns `columns`, `labels`, `matrix`
 (square array) and `pairwise_n` (hospitals behind each cell).
 

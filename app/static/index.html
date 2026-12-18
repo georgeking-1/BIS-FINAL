@@ -61,10 +61,13 @@
       <div id="chart-missing" class="chart lg"></div>
     </div>
   </div>
-  <div class="card">
-    <div class="row">
-      <h2>State averages</h2>
-      <label>Colour by
+  <div class="card state-map" id="state-averages">
+    <div class="row map-heading">
+      <div>
+        <h2>State averages</h2>
+        <p class="hint">Select a state or territory to compare with the U.S. Darker blue means higher values.</p>
+      </div>
+      <label>Measure
         <select id="map-measure">
           <option value="mean_rating">Mean star rating</option>
           <option value="mean_readm">Mean readmission rate (%)</option>
@@ -74,9 +77,18 @@
         </select>
       </label>
     </div>
-    <p class="hint">Each state is one equal-sized tile so small states stay visible. Colour runs from low to high as shown in the legend. Hover for the number.</p>
-    <div id="tilemap" class="tilemap"></div>
-    <div id="map-legend" class="legend-seq"></div>
+    <div class="map-layout">
+      <div class="map-figure">
+        <svg id="state-map" viewBox="-65 0 1090 620" role="img" aria-label="Hospital measures by state. Use the state selector for exact values."></svg>
+        <div id="map-legend" class="map-legend"></div>
+        <div id="map-territories" class="map-territories"></div>
+      </div>
+      <div class="map-panel">
+        <label>State or territory <select id="map-state"></select></label>
+        <div id="map-detail" aria-live="polite"></div>
+        <button type="button" id="map-records" class="btn ghost">View hospitals</button>
+      </div>
+    </div>
   </div>
   <div class="card">
     <div class="row">
@@ -269,6 +281,7 @@
 </main>
 
 <footer>Data: Centers for Medicare &amp; Medicaid Services, Provider Data Catalog (public domain). Hospital-level aggregates only; no patient records. Associations shown here are not causal.</footer>
+<script src="/static/states.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

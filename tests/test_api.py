@@ -53,6 +53,27 @@ def test_schema_documents_every_column():
     assert set(get("/api/hospitals", limit=1)["data"][0]) == cols
 
 
+def test_state_map_reporting_counts_and_means():
+    summary = get("/api/summary")
+    states = summary["by_state"]
+    assert sum(s["n"] for s in states) == summary["n_in_scope"]
+    measures = {m["column"]: m for m in summary["measures"]}
+    for key, column in [("rating", "overall_rating"), ("readm", "readm_hosp_wide"),
+                        ("ed_minutes", "ed_minutes"), ("px_recommend", "px_recommend")]:
+        count = 0
+        total = 0
+        for state in states:
+            n = state[f"n_{key}"]
+            mean = state[f"mean_{key}"]
+            assert 0 <= n <= state["n"]
+            assert (mean is None) == (n == 0)
+            if n:
+                total += n * mean
+                count += n
+        assert count == measures[column]["n"]
+        assert total / count == pytest.approx(measures[column]["mean"], abs=1e-6)
+
+
 def test_pagination_and_filter():
     p = get("/api/hospitals", state="ma", limit=5)
     assert p["returned"] == 5 and all(r["state"] == "MA" for r in p["data"]) and p["next_offset"] == 5

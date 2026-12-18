@@ -130,30 +130,130 @@ loaders.pipeline = async () => {
 };
 
 /* ================================================================== 2. DATA */
-const GRID = { AK: [0, 0], ME: [0, 11], VT: [1, 10], NH: [1, 11], WA: [2, 1], ID: [2, 2], MT: [2, 3], ND: [2, 4], MN: [2, 5], IL: [2, 6], WI: [2, 7], MI: [2, 8], NY: [2, 9], RI: [2, 10], MA: [2, 11],
-  OR: [3, 1], NV: [3, 2], WY: [3, 3], SD: [3, 4], IA: [3, 5], IN: [3, 6], OH: [3, 7], PA: [3, 8], NJ: [3, 9], CT: [3, 10],
-  CA: [4, 1], UT: [4, 2], CO: [4, 3], NE: [4, 4], MO: [4, 5], KY: [4, 6], WV: [4, 7], VA: [4, 8], MD: [4, 9], DE: [4, 10],
-  AZ: [5, 2], NM: [5, 3], KS: [5, 4], AR: [5, 5], TN: [5, 6], NC: [5, 7], SC: [5, 8], DC: [5, 9],
-  OK: [6, 4], LA: [6, 5], MS: [6, 6], AL: [6, 7], GA: [6, 8], HI: [7, 0], TX: [7, 4], FL: [7, 9], PR: [7, 11] };
 let SUMMARY = null, page = 0;
 const PAGE = 15;
 
-function mix(a, b, t) {
-  const h = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-  const [x, y] = [h(a), h(b)];
-  return "rgb(" + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(",") + ")";
+const TERRITORIES = {
+  AS: "American Samoa", GU: "Guam", MP: "Northern Mariana Islands",
+  PR: "Puerto Rico", VI: "U.S. Virgin Islands",
+};
+const MAP_MEASURES = {
+  mean_rating: { column: "overall_rating", name: "Star rating", unit: " / 5", decimals: 2 },
+  mean_readm: { column: "readm_hosp_wide", name: "Readmissions", unit: "%", decimals: 2 },
+  mean_ed_minutes: { column: "ed_minutes", name: "ED time", unit: " min", decimals: 1 },
+  mean_px_recommend: { column: "px_recommend", name: "Would recommend", unit: " / 100", decimals: 1 },
+  n: { name: "Hospitals", unit: "", decimals: 0 },
+};
+const MAP_COLORS = ["#deeff8", "#a3d5e9", "#55b2d1", "#2379ab", "#143e76"];
+const CALLOUTS = { HI: [235, 588], VT: [822, 96], NH: [979, 117], MA: [979, 154], RI: [979, 187],
+  CT: [979, 220], NJ: [979, 253], DE: [979, 286], MD: [979, 319], DC: [979, 352] };
+
+function mapValue(key, value) {
+  const metric = MAP_MEASURES[key];
+  return Number.isFinite(value) ? fmt(value, metric.decimals) + metric.unit : "No data";
 }
+
+function showState() {
+  const code = $("map-state").value;
+  const row = SUMMARY.by_state.find((s) => s.state === code);
+  const key = $("map-measure").value;
+  const metric = MAP_MEASURES[key];
+  const count = row[key.replace("mean_", "n_")];
+  const coverage = key === "n" ? "Hospitals in analysis scope"
+    : `${int(count)} of ${int(row.n)} hospitals reporting`;
+  const rows = Object.entries(MAP_MEASURES).map(([id, m]) => {
+    const national = id === "n" ? SUMMARY.n_in_scope : SUMMARY.measures.find((s) => s.column === m.column).mean;
+    return `<tr class="${id === key ? "current" : ""}"><td>${m.name}</td>
+      <td>${mapValue(id, row[id])}</td><td>${mapValue(id, national)}</td></tr>`;
+  });
+  $("map-detail").innerHTML = `<div class="map-summary">
+    <span>${metric.name}</span><strong>${mapValue(key, row[key])}</strong><span>${coverage}</span></div>
+    <table><thead><tr><th>Measure</th><th>${esc(code)}</th><th>National</th></tr></thead>
+    <tbody>${rows.join("")}</tbody></table>
+    <p class="hint">Each reporting hospital counts equally. National figures include U.S. territories.</p>`;
+  $("map-records").textContent = `View ${int(row.n)} ${code} ${row.n === 1 ? "hospital" : "hospitals"}`;
+  document.querySelectorAll(".state-map [data-state]").forEach((el) => {
+    const selected = el.dataset.state === code;
+    el.classList.toggle("selected", selected);
+    if (el.tagName === "BUTTON") el.setAttribute("aria-pressed", selected);
+  });
+  const selectedShape = $("state-map").querySelector("path.selected");
+  if (selectedShape) selectedShape.parentNode.append(selectedShape);
+}
+
 function drawMap() {
-  const key = $("map-measure").value, by = Object.fromEntries(SUMMARY.by_state.map((s) => [s.state, s]));
-  const vals = Object.keys(GRID).map((s) => by[s] && by[s][key]).filter((v) => v !== null && v !== undefined);
-  const lo = Math.min(...vals), hi = Math.max(...vals), d = key === "n" ? 0 : (key === "mean_ed_minutes" ? 0 : 2);
-  $("tilemap").innerHTML = Object.entries(GRID).map(([st, [r, c]]) => {
-    const v = by[st] ? by[st][key] : null;
-    if (v === null || v === undefined) return `<div style="grid-row:${r + 1};grid-column:${c + 1};background:var(--grid);color:var(--muted)" title="${st}: no data">${st}</div>`;
-    const t = (v - lo) / (hi - lo || 1);
-    return `<div style="grid-row:${r + 1};grid-column:${c + 1};background:${mix(css("--seq-lo"), css("--seq-hi"), t)};color:${(t > 0.5) === (css("--seq-hi") < "#8") ? "#fff" : "#0b0b0b"}" title="${st}: ${fmt(v, d)} (${by[st].n} hospitals)">${st}</div>`;
-  }).join("");
-  $("map-legend").innerHTML = `<span>${fmt(lo, d)}</span><i></i><span>${fmt(hi, d)}</span>`;
+  const key = $("map-measure").value;
+  const digits = MAP_MEASURES[key].decimals;
+  // Group displayed values by quintile. Equal values always get the same colour.
+  const rounded = (v) => Number(fmt(v, digits).replaceAll(",", ""));
+  const values = SUMMARY.by_state.map((s) => s[key]).filter(Number.isFinite)
+    .map(rounded).sort((a, b) => a - b);
+  const breaks = MAP_COLORS.slice(1).map((_, i) => values[Math.floor(values.length * (i + 1) / MAP_COLORS.length)]);
+  const bin = (v) => breaks.filter((cut) => v >= cut).length;
+  const swatches = MAP_COLORS.map((color, i) => {
+    const group = values.filter((v) => bin(v) === i);
+    if (!group.length) return "";
+    const low = fmt(group[0], digits), high = fmt(group.at(-1), digits);
+    return `<span style="--swatch:${color}">${low === high ? low : low + "–" + high}</span>`;
+  });
+  if (values.length < SUMMARY.by_state.length) swatches.push('<span style="--swatch:var(--map-empty)">No data</span>');
+  $("map-legend").innerHTML = swatches.join("");
+  const paths = [], labels = [], territories = [];
+  for (const row of SUMMARY.by_state) {
+    const code = row.state;
+    const shape = STATE_SHAPES[code];
+    const value = row[key];
+    const index = Number.isFinite(value) ? bin(rounded(value)) : -1;
+    const fill = MAP_COLORS[index] || "var(--map-empty)";
+    const ink = index >= 3 ? "#fff" : "#10243b";
+    const reporting = row[key.replace("mean_", "n_")];
+    const coverage = key === "n" ? "hospitals in scope" : `${int(reporting)} of ${int(row.n)} reporting`;
+    const title = `${shape?.name || TERRITORIES[code] || esc(code)} · ${mapValue(key, value)} · ${coverage}`;
+    if (!shape) {
+      territories.push(`<button type="button" data-state="${esc(code)}" style="--swatch:${fill}" title="${title}">${TERRITORIES[code] || esc(code)}</button>`);
+      continue;
+    }
+    const { x, y, path } = shape;
+    paths.push(`<path data-state="${code}" fill="${fill}" d="${path}"><title>${title}</title></path>`);
+    const callout = CALLOUTS[code];
+    if (callout) {
+      const [cx, cy] = callout;
+      labels.push(`<g data-state="${code}"><title>${title}</title>
+        <line x1="${x}" y1="${y}" x2="${cx}" y2="${cy}"/>
+        <rect x="${cx - 23}" y="${cy - 14}" width="46" height="28" rx="5" fill="${fill}"/>
+        <text x="${cx}" y="${cy}" fill="${ink}">${code}</text></g>`);
+    } else {
+      labels.push(`<text x="${x}" y="${y}" fill="${ink}">${code}</text>`);
+    }
+  }
+  $("state-map").innerHTML = `<g>${paths.join("")}</g>${labels.join("")}`;
+  $("map-territories").innerHTML = territories.join("");
+  showState();
+}
+
+function setupMap() {
+  const options = SUMMARY.by_state.map(({ state }) => ({
+    code: state, name: STATE_SHAPES[state]?.name || TERRITORIES[state] || state,
+  })).sort((a, b) => a.name.localeCompare(b.name));
+  const select = $("map-state");
+  for (const { code, name } of options) select.add(new Option(name, code));
+  select.value = options.some((o) => o.code === "CT") ? "CT" : options[0].code;
+  select.addEventListener("change", showState);
+  $("map-measure").addEventListener("change", drawMap);
+  $("state-averages").addEventListener("click", (e) => {
+    const target = e.target.closest("[data-state]");
+    if (!target) return;
+    select.value = target.dataset.state;
+    showState();
+  });
+  $("map-records").addEventListener("click", () => {
+    $("f-state").value = select.value;
+    $("f-own").value = $("f-rating").value = $("f-q").value = "";
+    $("f-go").click();
+    $("f-state").closest(".card").scrollIntoView({ block: "start" });
+    $("f-state").focus({ preventScroll: true });
+  });
+  drawMap();
 }
 async function drawCorr() {
   const c = await api("/api/correlations", { method: $("corr-method").value }, "correlations");
@@ -189,7 +289,7 @@ loaders.data = async () => {
   draw("chart-missing", [{ type: "bar", orientation: "h", y: ms.map((x) => short(x.description)), x: ms.map((x) => x.missing_pct_in_scope), marker: { color: css("--s1") }, hovertemplate: "%{y}<br>%{x:.1f}% missing<extra></extra>" }],
     { xaxis: { title: { text: "% of in-scope hospitals missing" }, range: [0, 50] }, yaxis: { tickfont: { size: 10 } }, margin: { l: 10, r: 15, t: 5, b: 40 }, bargap: 0.3 });
   $("f-own").innerHTML += Object.keys(s.counts.ownership).map((o) => `<option>${esc(o)}</option>`).join("");
-  drawMap(); $("map-measure").addEventListener("change", drawMap);
+  setupMap();
   drawCorr(); $("corr-method").addEventListener("change", drawCorr);
   loadRecords();
   $("f-go").addEventListener("click", () => { page = 0; loadRecords().catch((e) => ($("pg-info").textContent = "Error: " + e.message)); });
